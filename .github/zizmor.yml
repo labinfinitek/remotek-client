@@ -10,8 +10,8 @@ rules:
       # compreso: i tag mobili v1 e v2 nel frattempo puntano ad altri commit.
       # Si tengono i commit con cui upstream (e il nostro build 35326276849)
       # compilano; si riallineano al prossimo merge upstream.
-      - remotek-build.yml:170
-      - remotek-build.yml:177
+      - remotek-build.yml:194
+      - remotek-build.yml:201
       # Stessi due pin in remotek-cli.yml, dagli stessi commit di ci.yml:146 e
       # :162 (MR del build Linux di remotek-cli).
       - remotek-cli.yml:80

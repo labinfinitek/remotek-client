@@ -136,6 +136,19 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # Nostro. Dall'immagine windows-2022 20261207 il bash di Git non ha piu'
+      # unzip: setup.sh di flutter-action non scompatta l'SDK e il passo resta
+      # verde senza installare niente (subosito/flutter-action#408).
+      - name: unzip per flutter-action
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip -y --no-progress
+          fi
+          command -v unzip
+          unzip -v | head -1
+
       # [upstream] flutter-build.yml:135-145
       - name: Install flutter
         id: flutter
@@ -144,6 +157,17 @@ jobs:
           channel: "stable"
           flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_WINDOWS_ARM_VERSION || env.FLUTTER_VERSION }}
           architecture: x64
+
+      # Nostro. Un'installazione vuota di flutter-action finisce verde: qui si
+      # ferma il build subito, con la causa, invece che al passo dopo.
+      - name: Controllo di flutter
+        shell: bash
+        run: |
+          if ! command -v flutter >/dev/null; then
+            echo "::error::flutter non installato da flutter-action (unzip mancante? subosito/flutter-action#408)"
+            exit 1
+          fi
+          flutter --version
 
       # [upstream] flutter-build.yml:179-189
       # https://github.com/flutter/flutter/issues/155685

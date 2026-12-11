@@ -11,6 +11,25 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+## [remotek-1.4.9-14] - 2026-12-11
+Base upstream: RustDesk 1.4.9, con le stesse due correzioni di RustDesk 1.5.0
+del -4. **Primo exe firmato da INFINITEK S.R.L.** (Azure Artifact Signing,
+ADR-0038): l'exe autoestraente, `remotek-cli.exe` e i file interni dell'app
+portano la firma Authenticode di INFINITEK S.R.L. con marca temporale.
+Sorgenti al tag `remotek-1.4.9-14` di remotek-client e remotek-hbb-common
+(hbb_common `643ee42`, lo stesso dal -6). E' il -13 con il build corretto
+per l'immagine nuova dei runner Windows (remotek-client#88): il -13 resta
+solo un tag, il suo build dal tag non e' arrivato in fondo e non si
+distribuisce. **Per chi installa**: niente cambia verso il -12 per tunnel,
+terminale, exec e `custom.txt`; Windows mostra "INFINITEK S.R.L." come
+editore al posto di "Autore sconosciuto".
+
+### Modificato
+- L'exe e `remotek-cli.exe` sono firmati da INFINITEK S.R.L. (remotek-client#85).
+
+### Corretto
+- Il pannello di sinistra della home scorre: sugli schermi bassi (1280x800, 1366x768) il riquadro "Installa" del programma non installato restava tagliato e si vedeva solo ingrandendo la finestra; ora si raggiunge con la rotella o la barra di scorrimento (remotek-client#86).
+
 ## [remotek-1.4.9-13] - 2026-12-11
 Base upstream: RustDesk 1.4.9, con le stesse due correzioni di RustDesk 1.5.0
 del -4. **Primo exe firmato da INFINITEK S.R.L.** (Azure Artifact Signing,

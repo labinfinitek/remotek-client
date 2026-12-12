@@ -11,6 +11,9 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+### Aggiunto
+- `remotek-cli terminal`, `exec` e `tunnel` accettano `--relay`: vanno subito dal relay del server senza provare la connessione diretta, per i PC dietro reti dove la diretta si apre ma non passa (i servizi fissi risparmiano il primo tentativo; remotek-client#91).
+
 ### Corretto
 - `remotek-cli` (tunnel, terminal, exec): quando la connessione diretta col PC si apre ma il PC non risponde (usciva con "deadline has elapsed", per esempio da una rete con IP pubblico diverso da quello del server verso un PC dietro NAT), riprova una volta dal relay del server, come il pulsante del client grafico, e lo dice su stderr (remotek-client#90).
 

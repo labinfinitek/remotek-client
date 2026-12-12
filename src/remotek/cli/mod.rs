@@ -12,7 +12,7 @@ const USO: &str = "uso:
   remotek-cli login <utente>   la password dell'account dell'agente si legge da stdin, una riga
   remotek-cli logout
   remotek-cli whoami
-  remotek-cli terminal <ID> [--amministratore] [--attesa <secondi>] [--righe <n>] [--colonne <n>]
+  remotek-cli terminal <ID> [--amministratore] [--relay] [--attesa <secondi>] [--righe <n>] [--colonne <n>]
                                stdin va al terminale del PC, il terminale su stdout;
                                prima controlla l'accesso sull'API: scaduto o revocato, toglie
                                le credenziali (rifare login); --amministratore chiede all'API
@@ -27,7 +27,7 @@ const USO: &str = "uso:
                                non si apre niente;
                                la fine di stdin chiude subito il terminale e la shell: per il
                                codice della shell si manda `exit` e si tiene stdin aperto
-  remotek-cli exec <ID> [--amministratore] [--attesa <secondi>]
+  remotek-cli exec <ID> [--amministratore] [--relay] [--attesa <secondi>]
                                esegue sul PC lo script letto da stdin (tutto, prima di
                                collegarsi; al massimo 32 KiB e 2000 righe, altrimenti esce
                                con 2) senza pseudo-console: PowerShell su Windows, sh su
@@ -40,7 +40,7 @@ const USO: &str = "uso:
                                lo script va al PC col login: il cliente lo vede intero
                                nella finestra della richiesta, prima di accettare, e il PC
                                esegue solo quello: niente segreti nel testo dello script
-  remotek-cli tunnel <ID> <locale>:[<indirizzo>:]<porta> [...] [--durata <secondi>] [--attesa <secondi>]
+  remotek-cli tunnel <ID> <locale>:[<indirizzo>:]<porta> [...] [--durata <secondi>] [--attesa <secondi>] [--relay]
                                ogni connessione TCP a 127.0.0.1:<locale> di questa macchina va a
                                127.0.0.1:<porta> del PC, tutte in una sola connessione (ADR-0036);
                                con <indirizzo> (IPv4 scritto per intero, niente nomi, niente
@@ -68,6 +68,9 @@ const USO: &str = "uso:
                                messaggio del PC; con un PC del remotek-1.4.9-9 il tunnel
                                cade dopo 10 secondi senza traffico (il segno di vita):
                                CLI e PC vanno aggiornati insieme
+terminal, exec e tunnel provano prima la connessione diretta col PC; se si apre ma il PC
+non risponde, riprovano una volta dal relay del server e lo dicono su stderr; con --relay
+vanno subito dal relay (per i PC dietro reti dove la diretta non passa)
 il CLI ha una cartella di configurazione sua (account, ID e chiavi), separata da quella
 del client grafico dello stesso utente;
 su Windows stdin, stdout e, con exec, stderr vanno rediretti (pipe o file): su una
@@ -99,17 +102,20 @@ enum Comando {
         righe: u32,
         colonne: u32,
         amministratore: bool,
+        relay: bool,
     },
     Exec {
         id: String,
         attesa: u64,
         amministratore: bool,
+        relay: bool,
     },
     Tunnel {
         id: String,
         porte: Vec<tunnel::Porta>,
         durata: Option<u32>,
         attesa: u64,
+        relay: bool,
     },
     Aiuto,
 }
@@ -123,10 +129,11 @@ fn controlla_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `tunnel <ID> <locale>:[<indirizzo>:]<porta> ... [--durata <s>] [--attesa <s>]`.
+/// `tunnel <ID> <locale>:[<indirizzo>:]<porta> ... [--durata <s>] [--attesa <s>] [--relay]`.
 fn leggi_tunnel(id: &str, resto: &[&str]) -> Result<Comando, String> {
     controlla_id(id)?;
     let (mut durata, mut attesa, mut porte) = (None, 120u64, Vec::new());
+    let mut relay = false;
     let mut parole = resto.iter();
     while let Some(parola) = parole.next() {
         match *parola {
@@ -139,6 +146,7 @@ fn leggi_tunnel(id: &str, resto: &[&str]) -> Result<Comando, String> {
                     .ok_or("argomenti non validi")?
                     .into()
             }
+            "--relay" => relay = true,
             p => porte.push(p),
         }
     }
@@ -147,11 +155,12 @@ fn leggi_tunnel(id: &str, resto: &[&str]) -> Result<Comando, String> {
         porte: tunnel::leggi_porte(&porte)?,
         durata,
         attesa,
+        relay,
     })
 }
 
-/// `terminal <ID>` con le tre opzioni numeriche e `--amministratore`; nessuna
-/// porta una password.
+/// `terminal <ID>` con le tre opzioni numeriche, `--amministratore` e
+/// `--relay`; nessuna porta una password.
 fn leggi_terminale(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
     controlla_id(id)?;
     let (mut attesa, mut righe, mut colonne) = (
@@ -159,12 +168,19 @@ fn leggi_terminale(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
         terminale::RIGHE_PREDEFINITE,
         terminale::COLONNE_PREDEFINITE,
     );
-    let mut amministratore = false;
+    let (mut amministratore, mut relay) = (false, false);
     let mut resto = opzioni.iter();
     while let Some(opzione) = resto.next() {
-        if *opzione == "--amministratore" {
-            amministratore = true;
-            continue;
+        match *opzione {
+            "--amministratore" => {
+                amministratore = true;
+                continue;
+            }
+            "--relay" => {
+                relay = true;
+                continue;
+            }
+            _ => {}
         }
         let valore = resto
             .next()
@@ -185,6 +201,7 @@ fn leggi_terminale(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
         righe,
         colonne,
         amministratore,
+        relay,
     })
 }
 
@@ -209,11 +226,13 @@ fn leggi_argomenti(args: &[String]) -> Result<Comando, String> {
                     id,
                     attesa,
                     amministratore,
+                    relay,
                     ..
                 } => Ok(Comando::Exec {
                     id,
                     attesa,
                     amministratore,
+                    relay,
                 }),
                 _ => Err("argomenti non validi".to_owned()),
             }
@@ -302,6 +321,7 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
             righe,
             colonne,
             amministratore,
+            relay,
         }) => {
             let esito = avvia_terminale(
                 // Il cliente deve vedere "Agente AI per <tecnico>", non l'utente Linux.
@@ -310,7 +330,7 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
                     // Dopo i controlli locali del terminale: vale 60 secondi.
                     let chiedi =
                         amministratore.then_some(|| nel_runtime(account::lasciapassare(&id)));
-                    terminale::terminale(&id, attesa, righe, colonne, chiedi)
+                    terminale::terminale(&id, attesa, righe, colonne, relay, chiedi)
                 },
             );
             return match esito {
@@ -325,6 +345,7 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
             id,
             attesa,
             amministratore,
+            relay,
         }) => {
             // Tutto lo script prima di collegarsi.
             let script = match terminale::leggi_script(std::io::stdin().lock()) {
@@ -337,7 +358,7 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
             let esito = avvia_terminale(
                 || account::whoami().and_then(|_| nel_runtime(account::verifica_accesso())),
                 || {
-                    terminale::exec(&id, attesa, amministratore, script, || {
+                    terminale::exec(&id, attesa, amministratore, relay, script, || {
                         nel_runtime(account::lasciapassare_exec(&id, amministratore))
                     })
                 },
@@ -355,11 +376,12 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
             porte,
             durata,
             attesa,
+            relay,
         }) => {
             let esito = avvia_terminale(
                 || account::whoami().and_then(|_| nel_runtime(account::verifica_accesso())),
                 || {
-                    tunnel::tunnel(&id, &porte, attesa, |remote| {
+                    tunnel::tunnel(&id, &porte, attesa, relay, |remote| {
                         nel_runtime(account::lasciapassare_tunnel(&id, remote, durata))
                     })
                 },
@@ -432,6 +454,7 @@ mod tests {
             righe,
             colonne,
             amministratore: false,
+            relay: false,
         };
         assert_eq!(leggi(&["terminal", "123456789"]), Ok(t(120, 24, 80)));
         assert_eq!(
@@ -463,6 +486,18 @@ mod tests {
                 righe: 24,
                 colonne: 80,
                 amministratore: true,
+                relay: false,
+            })
+        );
+        assert_eq!(
+            leggi(&["terminal", "123456789", "--relay", "--righe", "10"]),
+            Ok(Comando::Terminale {
+                id: "123456789".into(),
+                attesa: 120,
+                righe: 10,
+                colonne: 80,
+                amministratore: false,
+                relay: true,
             })
         );
     }
@@ -481,6 +516,17 @@ mod tests {
                 porte: vec![porta(1433, 1433)],
                 durata: None,
                 attesa: 120,
+                relay: false,
+            })
+        );
+        assert_eq!(
+            leggi(&["tunnel", "123456789", "--relay", "1433:1433"]),
+            Ok(Comando::Tunnel {
+                id: "123456789".into(),
+                porte: vec![porta(1433, 1433)],
+                durata: None,
+                attesa: 120,
+                relay: true,
             })
         );
         // Verso un'altra macchina vista dal PC (ADR-0037).
@@ -498,6 +544,7 @@ mod tests {
                 ],
                 durata: None,
                 attesa: 120,
+                relay: false,
             })
         );
         assert_eq!(
@@ -507,6 +554,7 @@ mod tests {
                 porte: vec![porta(15433, 1433), porta(18080, 8080)],
                 durata: Some(600),
                 attesa: 30,
+                relay: false,
             })
         );
         for sbagliato in [
@@ -521,6 +569,8 @@ mod tests {
             &["tunnel", "123456789", "1433:1433", "--attesa", "0"],
             &["tunnel", "123456789", "1433:1433", "--amministratore"],
             &["tunnel", "12/r", "1433:1433"],
+            &["tunnel", "123456789", "--relay"],
+            &["tunnel", "123456789", "1433:1433", "--relay=si"],
             &["tunnel", "-1", "1433:1433"],
         ] {
             assert!(leggi(sbagliato).is_err(), "{sbagliato:?}");
@@ -649,7 +699,8 @@ mod tests {
             Ok(Comando::Exec {
                 id: "123456789".into(),
                 attesa: 120,
-                amministratore: false
+                amministratore: false,
+                relay: false
             })
         );
         assert_eq!(
@@ -657,7 +708,17 @@ mod tests {
             Ok(Comando::Exec {
                 id: "123456789".into(),
                 attesa: 30,
-                amministratore: true
+                amministratore: true,
+                relay: false
+            })
+        );
+        assert_eq!(
+            leggi(&["exec", "123456789", "--relay"]),
+            Ok(Comando::Exec {
+                id: "123456789".into(),
+                attesa: 120,
+                amministratore: false,
+                relay: true
             })
         );
     }
@@ -689,6 +750,8 @@ mod tests {
             &["exec", "123456789", "--colonne", "10"],
             &["exec", "123456789", "--amministratore=segreta"],
             &["exec", "123456789/r"],
+            &["terminal", "123456789", "--relay", "segreta"],
+            &["exec", "123456789", "--relay=segreta"],
             &["exec"],
             &[],
         ] {

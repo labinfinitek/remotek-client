@@ -440,20 +440,22 @@ pub(super) fn terminale(
     attesa: u64,
     righe: u32,
     colonne: u32,
+    relay: bool,
     chiedi: Option<impl FnOnce() -> Result<String, String>>,
 ) -> Result<i32, String> {
     let amministratore = chiedi.is_some();
-    con_sessione(id, amministratore, false, chiedi, |session, rx, tx| {
+    con_sessione(id, amministratore, false, relay, chiedi, |session, rx, tx| {
         attendi(session, rx, tx, Duration::from_secs(attesa), righe, colonne)
     })
 }
 
 /// Collega la sessione (controlli locali, poi il lasciapassare), fa girare
-/// `corpo` sugli eventi e chiude.
+/// `corpo` sugli eventi e chiude. `relay`: senza provare la diretta.
 fn con_sessione(
     id: &str,
     amministratore: bool,
     exec: bool,
+    relay: bool,
     chiedi: Option<impl FnOnce() -> Result<String, String>>,
     corpo: impl FnOnce(
         &Session<Gestore>,
@@ -485,6 +487,13 @@ fn con_sessione(
             .write()
             .map_err(|_| "sessione non disponibile".to_owned())?
             .remotek_lasciapassare = l;
+    }
+    if relay {
+        session
+            .lc
+            .write()
+            .map_err(|_| "sessione non disponibile".to_owned())?
+            .force_relay = true;
     }
     // L'ID come lo usa il client (initialize toglie `/r` e simili).
     let id = session
@@ -733,6 +742,7 @@ pub(super) fn exec(
     id: &str,
     attesa: u64,
     amministratore: bool,
+    relay: bool,
     script: Vec<u8>,
     chiedi: impl FnOnce() -> Result<String, String>,
 ) -> Result<i32, String> {
@@ -746,7 +756,7 @@ pub(super) fn exec(
             Err("l'API non conosce exec".to_owned())
         }
     };
-    con_sessione(id, amministratore, true, Some(chiedi), |session, rx, _| {
+    con_sessione(id, amministratore, true, relay, Some(chiedi), |session, rx, _| {
         let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
         attendi_exec(
             session,
@@ -1421,7 +1431,7 @@ mod tests {
         )));
         // Un payload non exec ferma tutto prima di collegarsi.
         let _ambiente = AMBIENTE.lock().unwrap();
-        let fermato = exec("123456789", 1, false, Vec::new(), || Ok(tunnel.to_owned()));
+        let fermato = exec("123456789", 1, false, false, Vec::new(), || Ok(tunnel.to_owned()));
         assert_eq!(fermato, Err("l'API non conosce exec".to_owned()));
     }
 

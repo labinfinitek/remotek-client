@@ -9,7 +9,7 @@
 //! al PC solo dopo il `TerminalOpened` con `remotek-exec`
 //! (src/remotek/exec.rs), poi stdout e stderr del PC escono separati.
 
-use crate::client::{Data, Interface, QualityStatus};
+use crate::client::{Data, Interface, LoginConfigHandler, QualityStatus};
 use crate::ui_session_interface::{io_loop, InvokeUiSession, Session};
 use hbb_common::{
     config::{Ab, LocalConfig, PeerConfig},
@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc::{channel, RecvTimeoutError, Sender},
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
 };
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,11 @@ pub(super) struct Gestore {
     exec: bool,
     /// La `PeerInfo` del PC dichiara lo script nella finestra della scelta.
     pc_script_nella_scelta: Arc<AtomicBool>,
+    /// `io_loop` ha aperto la connessione col PC (`set_connection_type`).
+    collegato: Arc<AtomicBool>,
+    /// L'errore di connessione di `io_loop` prima del collegamento: aspetta
+    /// che [`con_ripiego`] decida se riprovare dal relay.
+    errore_connessione: Arc<Mutex<Option<Evento>>>,
 }
 
 impl Gestore {
@@ -93,6 +98,64 @@ impl Gestore {
             // Il ricevitore sparisce solo quando il CLI sta gia' uscendo.
             tx.send(evento).ok();
         }
+    }
+
+    /// L'errore di connessione tenuto da `msgbox`, se c'e'.
+    fn errore_rimasto(&self) -> Option<Evento> {
+        self.errore_connessione.lock().ok().and_then(|mut e| e.take())
+    }
+}
+
+/// Il titolo di `on_establish_connection_error` (src/client.rs).
+const TITOLO_ERRORE_CONNESSIONE: &str = "Connection Error";
+
+/// Come `reconnect(true)` del client grafico (src/ui_session_interface.rs):
+/// la connessione diretta col PC si e' aperta (`update_direct(Some(true))` in
+/// `Client::_start_inner`, src/client.rs) ma l'handshake non e' arrivato, e
+/// dal relay non si e' ancora provato.
+pub(super) fn da_riprovare_dal_relay(lc: &LoginConfigHandler) -> bool {
+    lc.direct == Some(true) && !lc.force_relay
+}
+
+/// Se [`da_riprovare_dal_relay`], passa la sessione al relay e lo scrive su
+/// `avvisi` (stderr). Con il lock avvelenato non si riprova: resta l'errore.
+pub(super) fn passa_al_relay(
+    lc: &RwLock<LoginConfigHandler>,
+    avvisi: &mut impl Write,
+) -> bool {
+    let Ok(mut lc) = lc.write() else {
+        return false;
+    };
+    if !da_riprovare_dal_relay(&lc) {
+        return false;
+    }
+    lc.force_relay = true;
+    drop(lc);
+    // Come `eprintln!`: stderr che non si scrive non ferma il CLI.
+    writeln!(
+        avvisi,
+        "remotek-cli: la connessione diretta col PC si e' aperta ma non risponde: riprovo dal relay"
+    )
+    .ok();
+    true
+}
+
+/// Fa girare `collega` (`io_loop`) e, se la diretta col PC si e' aperta senza
+/// handshake, una seconda volta dal relay ([`passa_al_relay`]); poi manda
+/// l'errore di connessione rimasto.
+fn con_ripiego(
+    session: &Session<Gestore>,
+    avvisi: &mut impl Write,
+    mut collega: impl FnMut(&Session<Gestore>),
+) {
+    collega(session);
+    let mut errore = session.ui_handler.errore_rimasto();
+    if errore.is_some() && passa_al_relay(&session.lc, avvisi) {
+        collega(session);
+        errore = session.ui_handler.errore_rimasto();
+    }
+    if let Some(e) = errore {
+        session.ui_handler.invia(e);
     }
 }
 
@@ -228,7 +291,9 @@ impl InvokeUiSession for Gestore {
     fn set_permission(&self, _: &str, _: bool) {}
     fn close_success(&self) {}
     fn update_quality_status(&self, _: QualityStatus) {}
-    fn set_connection_type(&self, _: bool, _: bool, _: &str) {}
+    fn set_connection_type(&self, _: bool, _: bool, _: &str) {
+        self.collegato.store(true, Ordering::SeqCst);
+    }
     fn set_fingerprint(&self, _: String) {}
     fn job_error(&self, _: i32, _: String, _: i32) {}
     fn job_done(&self, _: i32, _: i32) {}
@@ -244,6 +309,14 @@ impl InvokeUiSession for Gestore {
     fn adapt_size(&self) {}
     fn on_rgba(&self, _: usize, _: &mut scrap::ImageRgb) {}
     fn msgbox(&self, tipo: &str, titolo: &str, testo: &str, _: &str, _: bool) {
+        // L'errore di `Client::start` (anche "relay-hint" del build Flutter):
+        // lo manda `con_ripiego`, dopo l'eventuale secondo tentativo.
+        if titolo == TITOLO_ERRORE_CONNESSIONE && !self.collegato.load(Ordering::SeqCst) {
+            if let Ok(mut e) = self.errore_connessione.lock() {
+                *e = Some(Evento::Errore(format!("{titolo}: {testo}")));
+                return;
+            }
+        }
         if let Some(evento) = evento_da_msgbox(tipo, titolo, testo, self.amministratore) {
             self.invia(evento);
         }
@@ -399,6 +472,7 @@ fn con_sessione(
                     pc_dichiara: Arc::new(AtomicBool::new(false)),
                     exec,
                     pc_script_nella_scelta: Arc::new(AtomicBool::new(false)),
+                    ..Default::default()
                 },
                 ConnType::TERMINAL,
             )
@@ -421,11 +495,13 @@ fn con_sessione(
         .to_owned();
     let ciclo = session.clone();
     avvia_ciclo(FineSessione(tx.clone()), move || {
-        let round = match ciclo.connection_round_state.lock() {
-            Ok(mut stato) => stato.new_round(),
-            Err(_) => return,
-        };
-        io_loop(ciclo, round);
+        con_ripiego(&ciclo, &mut std::io::stderr(), |s| {
+            let round = match s.connection_round_state.lock() {
+                Ok(mut stato) => stato.new_round(),
+                Err(_) => return,
+            };
+            io_loop(s.clone(), round);
+        });
     });
     let esito = corpo(&session, &rx, tx);
     session.close();
@@ -1545,5 +1621,115 @@ mod tests {
         let (esito, inviati) = ciclo(vec![connesso(false, vecchio), Evento::Chiuso(0)], 5);
         assert_eq!(esito, Ok(0));
         assert!(!nessuna_apertura(&inviati));
+    }
+
+    /// La diretta col PC si apre ma l'handshake non arriva (CORAL, 12/12/2026:
+    /// "deadline has elapsed"): un secondo giro dal relay, una riga su stderr,
+    /// e l'errore del primo giro non arriva al ciclo del CLI.
+    #[test]
+    fn diretta_senza_handshake_riprova_dal_relay() {
+        let (tx, rx) = channel();
+        let session = Session {
+            ui_handler: Gestore::con_eventi(tx),
+            ..Default::default()
+        };
+        let mut avvisi = Vec::new();
+        let mut giri = Vec::new();
+        con_ripiego(&session, &mut avvisi, |s| {
+            let relay = s.lc.read().unwrap().force_relay;
+            giri.push(relay);
+            if relay {
+                // Dal relay entra: `io_loop` chiama `set_connection_type`.
+                s.ui_handler.set_connection_type(true, false, "Relay");
+                s.ui_handler.on_connected(ConnType::TERMINAL);
+            } else {
+                // Come `Client::_start_inner` e `on_establish_connection_error`.
+                s.lc.write().unwrap().direct = Some(true);
+                s.ui_handler
+                    .msgbox("error", "Connection Error", "deadline has elapsed", "", false);
+            }
+        });
+        assert_eq!(giri, vec![false, true]);
+        assert_eq!(rx.try_recv(), Ok(Evento::Connesso(false)));
+        assert!(rx.try_recv().is_err(), "l'errore della diretta e' sparito");
+        let avvisi = String::from_utf8(avvisi).unwrap();
+        assert!(avvisi.contains("riprovo dal relay"), "{avvisi}");
+    }
+
+    /// Niente secondo giro se la diretta non si e' aperta (ci ha gia' pensato
+    /// `Client::_start_inner`), se si e' gia' sul relay (`--relay` o secondo
+    /// giro) o se l'errore arriva a connessione aperta.
+    #[test]
+    fn senza_diretta_aperta_nessun_ripiego() {
+        for (direct, force_relay) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let (tx, rx) = channel();
+            let session = Session {
+                ui_handler: Gestore::con_eventi(tx),
+                ..Default::default()
+            };
+            session.lc.write().unwrap().force_relay = force_relay;
+            let mut avvisi = Vec::new();
+            let mut giri = 0;
+            con_ripiego(&session, &mut avvisi, |s| {
+                giri += 1;
+                s.lc.write().unwrap().direct = direct;
+                s.ui_handler
+                    .msgbox("error", "Connection Error", "deadline has elapsed", "", false);
+            });
+            assert_eq!(giri, 1, "{direct:?} {force_relay}");
+            assert_eq!(
+                rx.try_recv(),
+                Ok(Evento::Errore(
+                    "Connection Error: deadline has elapsed".to_owned()
+                )),
+                "{direct:?}"
+            );
+            assert!(avvisi.is_empty());
+        }
+        // Dal relay fallisce anche il secondo giro: esce il suo errore, uno.
+        let (tx, rx) = channel();
+        let session = Session {
+            ui_handler: Gestore::con_eventi(tx),
+            ..Default::default()
+        };
+        let mut giri = 0;
+        con_ripiego(&session, &mut Vec::new(), |s| {
+            giri += 1;
+            s.lc.write().unwrap().direct = Some(giri == 1);
+            s.ui_handler
+                .msgbox("error", "Connection Error", &format!("giro {giri}"), "", false);
+        });
+        assert_eq!(giri, 2);
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Evento::Errore("Connection Error: giro 2".to_owned()))
+        );
+        assert!(rx.try_recv().is_err());
+        // A connessione aperta l'errore va subito al ciclo, senza ripiego.
+        let (tx, rx) = channel();
+        let gestore = Gestore::con_eventi(tx);
+        gestore.set_connection_type(true, true, "TCP");
+        gestore.msgbox("error", "Connection Error", "Reset by the peer", "", false);
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Evento::Errore("Connection Error: Reset by the peer".to_owned()))
+        );
+    }
+
+    #[test]
+    fn da_riprovare_solo_con_la_diretta_aperta() {
+        let mut lc = LoginConfigHandler::default();
+        assert!(!da_riprovare_dal_relay(&lc));
+        lc.direct = Some(false);
+        assert!(!da_riprovare_dal_relay(&lc));
+        lc.direct = Some(true);
+        assert!(da_riprovare_dal_relay(&lc));
+        let lc = RwLock::new(lc);
+        let mut avvisi = Vec::new();
+        assert!(passa_al_relay(&lc, &mut avvisi));
+        assert!(lc.read().unwrap().force_relay);
+        // Una volta sola.
+        assert!(!passa_al_relay(&lc, &mut avvisi));
+        assert_eq!(String::from_utf8(avvisi).unwrap().lines().count(), 1);
     }
 }

@@ -7,7 +7,7 @@
 //! Si entra se il cliente accetta, col lasciapassare di tunnel da utente, o
 //! senza clic dove il `custom.txt` firmato lo lascia entrare.
 
-use super::terminale::{sessione, Evento, Gestore};
+use super::terminale::{passa_al_relay, sessione, Evento, Gestore};
 use crate::client::{Client, Interface};
 use crate::remotek::{
     destinazioni,
@@ -224,15 +224,22 @@ async fn collega_e_servi(
     let token = LocalConfig::get_option("access_token");
     let key = crate::get_key(false).await;
     let accesso = async {
-        let ((mut stream, _, _, _, _), _) = Client::start(
-            &session.get_id(),
-            &key,
-            &token,
-            ConnType::PORT_FORWARD,
-            session.clone(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let id = session.get_id();
+        let avvia = || {
+            Client::start(
+                &id,
+                &key,
+                &token,
+                ConnType::PORT_FORWARD,
+                session.clone(),
+            )
+        };
+        let mut avvio = avvia().await;
+        // La diretta si e' aperta ma l'handshake non e' arrivato: dal relay.
+        if avvio.is_err() && passa_al_relay(&session.lc, &mut std::io::stderr()) {
+            avvio = avvia().await;
+        }
+        let ((mut stream, _, _, _, _), _) = avvio.map_err(|e| e.to_string())?;
         if !stream.is_secured() {
             return Err("connessione non cifrata da un capo all'altro: rifiutata".to_owned());
         }

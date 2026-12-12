@@ -11,6 +11,9 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+### Corretto
+- `remotek-cli` (tunnel, terminal, exec): quando la connessione diretta col PC si apre ma il PC non risponde (usciva con "deadline has elapsed", per esempio da una rete con IP pubblico diverso da quello del server verso un PC dietro NAT), riprova una volta dal relay del server, come il pulsante del client grafico, e lo dice su stderr (remotek-client#90).
+
 ## [remotek-1.4.9-14] - 2026-12-11
 Base upstream: RustDesk 1.4.9, con le stesse due correzioni di RustDesk 1.5.0
 del -4. **Primo exe firmato da INFINITEK S.R.L.** (Azure Artifact Signing,

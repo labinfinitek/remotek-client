@@ -82,6 +82,8 @@ pub(super) struct Gestore {
     /// L'errore di connessione di `io_loop` prima del collegamento: aspetta
     /// che [`con_ripiego`] decida se riprovare dal relay.
     errore_connessione: Arc<Mutex<Option<Evento>>>,
+    /// Con `schermo` (ADR-0039): i fotogrammi e i monitor per il pilota.
+    schermo: Option<Arc<super::schermo::Occhi>>,
 }
 
 impl Gestore {
@@ -274,8 +276,15 @@ impl InvokeUiSession for Gestore {
         let script =
             crate::remotek::dichiarazione::dichiara_lo_script_nella_scelta(&pi.platform_additions);
         self.pc_script_nella_scelta.store(script, Ordering::SeqCst);
+        if let Some(occhi) = &self.schermo {
+            occhi.monitor(&pi.displays);
+        }
     }
-    fn set_displays(&self, _: &Vec<DisplayInfo>) {}
+    fn set_displays(&self, displays: &Vec<DisplayInfo>) {
+        if let Some(occhi) = &self.schermo {
+            occhi.monitor(displays);
+        }
+    }
     fn set_platform_additions(&self, _: &str) {}
     fn on_connected(&self, conn_type: ConnType) {
         if conn_type == ConnType::TERMINAL {
@@ -285,14 +294,19 @@ impl InvokeUiSession for Gestore {
             } else {
                 self.invia(Evento::Connesso(dichiara));
             }
+        } else if conn_type == ConnType::DEFAULT_CONN && self.schermo.is_some() {
+            self.invia(Evento::Connesso(true));
         }
     }
     fn update_privacy_mode(&self) {}
     fn set_permission(&self, _: &str, _: bool) {}
     fn close_success(&self) {}
     fn update_quality_status(&self, _: QualityStatus) {}
-    fn set_connection_type(&self, _: bool, _: bool, _: &str) {
+    fn set_connection_type(&self, _: bool, diretta: bool, _: &str) {
         self.collegato.store(true, Ordering::SeqCst);
+        if let Some(occhi) = &self.schermo {
+            occhi.vista().diretta = Some(diretta);
+        }
     }
     fn set_fingerprint(&self, _: String) {}
     fn job_error(&self, _: i32, _: String, _: i32) {}
@@ -307,7 +321,12 @@ impl InvokeUiSession for Gestore {
     fn update_block_input_state(&self, _: bool) {}
     fn job_progress(&self, _: i32, _: i32, _: f64, _: f64) {}
     fn adapt_size(&self) {}
-    fn on_rgba(&self, _: usize, _: &mut scrap::ImageRgb) {}
+    fn on_rgba(&self, display: usize, img: &mut scrap::ImageRgb) {
+        // Nel thread del video: solo la copia.
+        if let Some(occhi) = &self.schermo {
+            occhi.arrivato(display, img);
+        }
+    }
     fn msgbox(&self, tipo: &str, titolo: &str, testo: &str, _: &str, _: bool) {
         // L'errore di `Client::start` (anche "relay-hint" del build Flutter):
         // lo manda `con_ripiego`, dopo l'eventuale secondo tentativo.
@@ -444,18 +463,21 @@ pub(super) fn terminale(
     chiedi: Option<impl FnOnce() -> Result<String, String>>,
 ) -> Result<i32, String> {
     let amministratore = chiedi.is_some();
-    con_sessione(id, amministratore, false, relay, chiedi, |session, rx, tx| {
+    con_sessione(id, amministratore, false, relay, None, chiedi, |session, rx, tx| {
         attendi(session, rx, tx, Duration::from_secs(attesa), righe, colonne)
     })
 }
 
 /// Collega la sessione (controlli locali, poi il lasciapassare), fa girare
-/// `corpo` sugli eventi e chiude. `relay`: senza provare la diretta.
-fn con_sessione(
+/// `corpo` sugli eventi e chiude. `relay`: senza provare la diretta. Con
+/// `schermo` la sessione e' di controllo (`DEFAULT_CONN`), senza appunti,
+/// file, audio, privacy e registrazione.
+pub(super) fn con_sessione(
     id: &str,
     amministratore: bool,
     exec: bool,
     relay: bool,
+    schermo: Option<Arc<super::schermo::Occhi>>,
     chiedi: Option<impl FnOnce() -> Result<String, String>>,
     corpo: impl FnOnce(
         &Session<Gestore>,
@@ -464,6 +486,11 @@ fn con_sessione(
     ) -> Result<i32, String>,
 ) -> Result<i32, String> {
     let (tx, rx) = channel();
+    let conn_type = if schermo.is_some() {
+        ConnType::DEFAULT_CONN
+    } else {
+        ConnType::TERMINAL
+    };
     let (session, lasciapassare) = prepara(
         || {
             sessione(
@@ -474,9 +501,10 @@ fn con_sessione(
                     pc_dichiara: Arc::new(AtomicBool::new(false)),
                     exec,
                     pc_script_nella_scelta: Arc::new(AtomicBool::new(false)),
+                    schermo,
                     ..Default::default()
                 },
-                ConnType::TERMINAL,
+                conn_type,
             )
         },
         chiedi,
@@ -494,6 +522,14 @@ fn con_sessione(
             .write()
             .map_err(|_| "sessione non disponibile".to_owned())?
             .force_relay = true;
+    }
+    if conn_type == ConnType::DEFAULT_CONN {
+        super::schermo::spegni_opzioni(
+            &mut *session
+                .lc
+                .write()
+                .map_err(|_| "sessione non disponibile".to_owned())?,
+        );
     }
     // L'ID come lo usa il client (initialize toglie `/r` e simili).
     let id = session
@@ -756,7 +792,7 @@ pub(super) fn exec(
             Err("l'API non conosce exec".to_owned())
         }
     };
-    con_sessione(id, amministratore, true, relay, Some(chiedi), |session, rx, _| {
+    con_sessione(id, amministratore, true, relay, None, Some(chiedi), |session, rx, _| {
         let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
         attendi_exec(
             session,

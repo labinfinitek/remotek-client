@@ -12,6 +12,7 @@ rilasciate non si riscrivono.
 ## [Non rilasciato]
 
 ### Aggiunto
+- `remotek-cli schermo <ID>` (ADR-0039, fase A, solo Linux): una sessione di controllo normale col PC, accettata dal cliente come per un tecnico, per l'agente che lavora sullo schermo; solo verso gli ID del file `--ammessi`; il pilota chiede da un socket Unix lo stato, l'ultimo fotogramma ridotto (`osserva`) e un dettaglio a piena risoluzione (`zoom`); ogni immagine e ogni comando restano nella cartella `--registro`. Il PC non cambia.
 - `remotek-cli terminal`, `exec` e `tunnel` accettano `--relay`: vanno subito dal relay del server senza provare la connessione diretta, per i PC dietro reti dove la diretta si apre ma non passa (i servizi fissi risparmiano il primo tentativo; remotek-client#91).
 
 ### Corretto

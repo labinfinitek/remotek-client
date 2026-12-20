@@ -3,6 +3,9 @@
 //! accetta la finestra: nessuna password del PC, in nessun modo.
 
 mod account;
+// Su Windows c'e' solo la parte senza socket, che nessuno usa.
+#[cfg_attr(not(unix), allow(dead_code))]
+mod schermo;
 mod terminale;
 mod tunnel;
 
@@ -68,6 +71,31 @@ const USO: &str = "uso:
                                messaggio del PC; con un PC del remotek-1.4.9-9 il tunnel
                                cade dopo 10 secondi senza traffico (il segno di vita):
                                CLI e PC vanno aggiornati insieme
+  remotek-cli schermo <ID> --socket <percorso> --registro <cartella> --ammessi <file> [--relay] [--attesa <secondi>]
+                               (ADR-0039, fase A; solo Linux e Unix, su Windows esce con 2)
+                               sessione di controllo normale col PC, senza appunti, file, audio,
+                               privacy e registrazione; il cliente deve accettare (attesa di
+                               default 120 s); solo verso un ID scritto nel file --ammessi (un ID
+                               per riga, righe vuote e # ignorate); il pilota parla dal socket
+                               Unix (creato 0600, mai su un percorso che esiste, in una cartella
+                               dell'utente non scrivibile da altri; un pilota alla volta), una
+                               riga JSON per richiesta e una per risposta, sempre con \"ok\" e, se
+                               false, \"errore\" con codice e testo; righe fino a 64 KiB:
+                                 {\"cmd\":\"stato\"}    collegato, diretta o relay, monitor, ultimo
+                                                    fotogramma, pausa
+                                 {\"cmd\":\"osserva\"}  l'ultimo fotogramma, lato lungo al massimo
+                                                    1280 px, in un file PNG nuovo del registro
+                                 {\"cmd\":\"zoom\",\"fotogramma\":N,\"x\":..,\"y\":..,\"w\":..,\"h\":..}
+                                                    il rettangolo (coordinate dell'immagine
+                                                    ridotta) a piena risoluzione, dagli ultimi
+                                                    4 fotogrammi consegnati
+                                 {\"cmd\":\"chiudi\"}   chiude la sessione
+                               il registro (cartella creata 0700; se c'e' dev'essere dell'utente
+                               e chiusa agli altri) tiene ogni immagine consegnata e registro.jsonl,
+                               una riga per comando; non si ricollega; esce con 0 se chiude il
+                               pilota (o SIGINT, SIGTERM), 1 per errori di rete o dell'API e se il
+                               cliente non accetta, 2 per argomenti, elenco, socket o registro
+                               sbagliati, 3 se la sessione cade dopo il collegamento
 terminal, exec e tunnel provano prima la connessione diretta col PC; se si apre ma il PC
 non risponde, riprovano una volta dal relay del server e lo dicono su stderr; con --relay
 vanno subito dal relay (per i PC dietro reti dove la diretta non passa)
@@ -117,6 +145,14 @@ enum Comando {
         attesa: u64,
         relay: bool,
     },
+    Schermo {
+        id: String,
+        socket: std::path::PathBuf,
+        registro: std::path::PathBuf,
+        ammessi: std::path::PathBuf,
+        relay: bool,
+        attesa: u64,
+    },
     Aiuto,
 }
 
@@ -157,6 +193,50 @@ fn leggi_tunnel(id: &str, resto: &[&str]) -> Result<Comando, String> {
         attesa,
         relay,
     })
+}
+
+/// `schermo <ID> --socket <p> --registro <c> --ammessi <f> [--relay] [--attesa <s>]`.
+fn leggi_schermo(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
+    controlla_id(id)?;
+    let (mut socket, mut registro, mut ammessi) = (None, None, None);
+    let (mut relay, mut attesa) = (false, 120u64);
+    let mut resto = opzioni.iter();
+    while let Some(opzione) = resto.next() {
+        if *opzione == "--relay" {
+            relay = true;
+            continue;
+        }
+        let valore = resto
+            .next()
+            .filter(|v| !v.is_empty())
+            .ok_or("argomenti non validi")?;
+        let percorso = Some(std::path::PathBuf::from(valore));
+        match *opzione {
+            "--socket" if socket.is_none() => socket = percorso,
+            "--registro" if registro.is_none() => registro = percorso,
+            "--ammessi" if ammessi.is_none() => ammessi = percorso,
+            "--attesa" => {
+                attesa = valore
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("argomenti non validi")?
+                    .into()
+            }
+            _ => return Err("argomenti non validi".to_owned()),
+        }
+    }
+    match (socket, registro, ammessi) {
+        (Some(socket), Some(registro), Some(ammessi)) => Ok(Comando::Schermo {
+            id: id.to_owned(),
+            socket,
+            registro,
+            ammessi,
+            relay,
+            attesa,
+        }),
+        _ => Err("schermo vuole --socket, --registro e --ammessi".to_owned()),
+    }
 }
 
 /// `terminal <ID>` con le tre opzioni numeriche, `--amministratore` e
@@ -238,6 +318,7 @@ fn leggi_argomenti(args: &[String]) -> Result<Comando, String> {
             }
         }
         ["tunnel", id, resto @ ..] => leggi_tunnel(id, resto),
+        ["schermo", id, opzioni @ ..] => leggi_schermo(id, opzioni),
         [] => Err("manca il comando".to_owned()),
         // Gli argomenti non si ripetono: potrebbero contenere una password.
         _ => Err("argomenti non validi".to_owned()),
@@ -393,6 +474,30 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
                     USCITA_ERRORE
                 }
             };
+        }
+        #[cfg(unix)]
+        Ok(Comando::Schermo {
+            id,
+            socket,
+            registro,
+            ammessi,
+            relay,
+            attesa,
+        }) => {
+            return schermo::pilota::schermo(
+                &id,
+                &socket,
+                &registro,
+                &ammessi,
+                relay,
+                attesa,
+                || account::whoami().and_then(|_| nel_runtime(account::verifica_accesso())),
+            )
+        }
+        #[cfg(not(unix))]
+        Ok(Comando::Schermo { .. }) => {
+            eprintln!("remotek-cli: schermo non disponibile su questo sistema");
+            return USCITA_USO;
         }
         Err(e) => {
             eprintln!("remotek-cli: {e}\n{USO}");
@@ -721,6 +826,53 @@ mod tests {
                 relay: true
             })
         );
+    }
+
+    #[test]
+    fn argomenti_di_schermo() {
+        let s = |relay, attesa| Comando::Schermo {
+            id: "123456789".into(),
+            socket: "/run/user/1000/p.sock".into(),
+            registro: "reg".into(),
+            ammessi: "ammessi.txt".into(),
+            relay,
+            attesa,
+        };
+        let base = [
+            "schermo",
+            "123456789",
+            "--socket",
+            "/run/user/1000/p.sock",
+            "--registro",
+            "reg",
+            "--ammessi",
+            "ammessi.txt",
+        ];
+        assert_eq!(leggi(&base), Ok(s(false, 120)));
+        let mut piu = base.to_vec();
+        piu.extend(["--relay", "--attesa", "30"]);
+        assert_eq!(leggi(&piu), Ok(s(true, 30)));
+        for togli in [2, 4, 6] {
+            let mut meno = base.to_vec();
+            meno.drain(togli..togli + 2);
+            assert!(leggi(&meno).is_err(), "{meno:?}");
+        }
+        for in_piu in [
+            &["--socket", "altro"][..],
+            &["--attesa", "0"],
+            &["--attesa"],
+            &["--ammessi", ""],
+            &["--amministratore"],
+            &["--relay=si"],
+            &["segreta"],
+        ] {
+            let mut sbagliato = base.to_vec();
+            sbagliato.extend(in_piu);
+            assert!(leggi(&sbagliato).is_err(), "{sbagliato:?}");
+        }
+        let mut id = base.to_vec();
+        id[1] = "123/r";
+        assert!(leggi(&id).is_err());
     }
 
     #[test]

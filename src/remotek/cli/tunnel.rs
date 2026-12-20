@@ -169,6 +169,7 @@ pub(super) fn tunnel(
     id: &str,
     porte: &[Porta],
     attesa: u64,
+    relay: bool,
     chiedi: impl FnOnce(&[u16]) -> Result<String, String>,
 ) -> Result<i32, String> {
     // Le porte locali si prendono subito: occupate, niente lasciapassare.
@@ -193,6 +194,8 @@ pub(super) fn tunnel(
         lc.remotek_lasciapassare = lasciapassare;
         // Host vuoto e porta 0: il PC usa i flussi, un PC vecchio rifiuta.
         lc.port_forward = (String::new(), 0);
+        // `--relay`: senza provare la diretta.
+        lc.force_relay |= relay;
         lc.get_id().to_owned()
     };
     let esito = tokio::runtime::Builder::new_current_thread()

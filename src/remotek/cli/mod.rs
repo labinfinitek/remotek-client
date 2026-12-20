@@ -89,10 +89,24 @@ const USO: &str = "uso:
                                                     il rettangolo (coordinate dell'immagine
                                                     ridotta) a piena risoluzione, dagli ultimi
                                                     4 fotogrammi consegnati
+                                 {\"cmd\":\"agisci\",\"fotogramma\":N,\"azioni\":[...]}
+                                                    in ordine, coordinate dell'immagine ridotta di N:
+                                                    clic, doppio, destro (x, y), trascina (da, a),
+                                                    scrivi (testo), tasto (nome, modificatori),
+                                                    rotella (x, y, verso su|giu, passi); prima di
+                                                    ogni azione col mouse confronta la zona di
+                                                    32x32 px fra N e l'ultimo fotogramma
+                                                    (zona_cambiata: si ferma li'); dopo ogni azione
+                                                    un esito: quiete, nessun_cambiamento, tetto
+                                 {\"cmd\":\"riprendi\"} toglie la pausa
                                  {\"cmd\":\"chiudi\"}   chiude la sessione
+                               se il cursore del PC si muove senza input del CLI da 500 ms (una
+                               persona al mouse) va in pausa: agisci risponde pausa_persona
+                               fino a riprendi;
                                il registro (cartella creata 0700; se c'e' dev'essere dell'utente
                                e chiusa agli altri) tiene ogni immagine consegnata e registro.jsonl,
-                               una riga per comando; non si ricollega; esce con 0 se chiude il
+                               una riga per comando e per azione (di scrivi solo la lunghezza
+                               del testo); non si ricollega; esce con 0 se chiude il
                                pilota (o SIGINT, SIGTERM), 1 per errori di rete o dell'API e se il
                                cliente non accetta, 2 per argomenti, elenco, socket o registro
                                sbagliati, 3 se la sessione cade dopo il collegamento

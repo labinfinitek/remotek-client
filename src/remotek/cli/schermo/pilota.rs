@@ -41,6 +41,10 @@ const PASSI_TRASCINA: i32 = 10;
 const PAUSA_TRASCINA: Duration = Duration::from_millis(15);
 /// I passi di rotella di un'azione, al massimo.
 const MASSIMO_PASSI_ROTELLA: u32 = 50;
+/// Ogni quanto il custode guarda il conto della pausa e manda la chat.
+const PASSO_CUSTODE: Duration = Duration::from_millis(100);
+const TESTO_PAUSA: &str = "una persona ha mosso il mouse del PC: manda riprendi";
+const TESTO_FERMO: &str = "la persona al PC ha fermato l'agente: aspetta che scriva continua";
 
 /// L'ID e' in una riga dell'elenco (righe vuote e `#` ignorate).
 pub(in crate::remotek::cli) fn ammesso(elenco: &str, id: &str) -> bool {
@@ -137,14 +141,31 @@ impl Registro {
         })
     }
 
-    /// Una riga con l'ora UTC.
+    /// Lo stesso `registro.jsonl` per un altro thread (il custode), che non
+    /// salva immagini.
+    fn gemello(&self) -> Result<Self, String> {
+        Ok(Self {
+            cartella: self.cartella.clone(),
+            righe: self
+                .righe
+                .try_clone()
+                .map_err(|e| format!("registro: {e}"))?,
+            consegne: 0,
+        })
+    }
+
+    /// Una riga con l'ora UTC, in una sola scrittura (il file e' in append,
+    /// le righe di due thread non si mescolano).
     pub(in crate::remotek::cli) fn scrivi(&mut self, mut riga: Value) -> Result<(), String> {
         let ora = hbb_common::chrono::Utc::now()
             .to_rfc3339_opts(hbb_common::chrono::SecondsFormat::Millis, true);
         if let Some(campi) = riga.as_object_mut() {
             campi.insert("ora".to_owned(), ora.into());
         }
-        writeln!(self.righe, "{riga}").map_err(|e| format!("registro: {e}"))
+        let riga = format!("{riga}\n");
+        self.righe
+            .write_all(riga.as_bytes())
+            .map_err(|e| format!("registro: {e}"))
     }
 
     /// L'immagine in un file nuovo (PNG, 0600).
@@ -369,9 +390,23 @@ impl Mani for Session<super::super::terminale::Gestore> {
     }
 }
 
+/// La chat della sessione verso la persona al PC: la `Session` vera, una
+/// finta nei test.
+pub(in crate::remotek::cli) trait Chat: Send {
+    fn manda(&self, testo: &str);
+}
+
+impl Chat for Session<super::super::terminale::Gestore> {
+    fn manda(&self, testo: &str) {
+        self.send_chat(testo.to_owned());
+    }
+}
+
 /// Il tempo delle attese: vero, finto nei test.
 pub(in crate::remotek::cli) trait Orologio: Send {
     fn ora(&self) -> Duration;
+    /// Lo stesso tempo come `Instant`, per la pausa degli `Occhi`.
+    fn adesso(&self) -> Instant;
     fn dormi(&self, d: Duration);
 }
 
@@ -380,6 +415,9 @@ struct OrologioVero(Instant);
 impl Orologio for OrologioVero {
     fn ora(&self) -> Duration {
         self.0.elapsed()
+    }
+    fn adesso(&self) -> Instant {
+        Instant::now()
     }
     fn dormi(&self, d: Duration) {
         // Il thread del pilota, fuori da Tokio.
@@ -487,7 +525,9 @@ impl Pilota {
     fn esegui(&mut self, richiesta: Richiesta) -> Result<Value, Errore> {
         match richiesta {
             Richiesta::Stato => {
-                let v = self.occhi.vista();
+                let ora = self.orologio.adesso();
+                let mut v = self.occhi.vista();
+                v.al_momento(ora);
                 let monitor: Vec<Value> = v
                     .monitor
                     .iter()
@@ -500,6 +540,9 @@ impl Pilota {
                     "monitor": monitor,
                     "ultimo_fotogramma": v.numero,
                     "pausa": v.pausa,
+                    "fermo": v.fermo,
+                    "ripresa_fra_ms": v.ripresa_fra(ora).map(|d| d.as_millis() as u64),
+                    "ripreso_da": v.ripreso_da,
                 }))
             }
             Richiesta::Osserva => {
@@ -556,7 +599,15 @@ impl Pilota {
             }
             Richiesta::Agisci { fotogramma, azioni } => self.agisci(fotogramma, &azioni),
             Richiesta::Riprendi => {
-                self.occhi.vista().pausa = false;
+                let ora = self.orologio.adesso();
+                let mut v = self.occhi.vista();
+                v.al_momento(ora);
+                if v.fermo {
+                    return Err(errore("fermo_persona", TESTO_FERMO));
+                }
+                if v.pausa {
+                    v.riprendi("pilota");
+                }
                 Ok(json!({}))
             }
             Richiesta::Chiudi => Ok(json!({})),
@@ -668,14 +719,23 @@ impl Pilota {
         }
     }
 
+    /// La pausa per la persona (col conto gia' guardato): il codice e il testo.
+    fn in_pausa(&self) -> Option<(&'static str, &'static str)> {
+        let ora = self.orologio.adesso();
+        let mut v = self.occhi.vista();
+        v.al_momento(ora);
+        match (v.pausa, v.fermo) {
+            (_, true) => Some(("fermo_persona", TESTO_FERMO)),
+            (true, false) => Some(("pausa_persona", TESTO_PAUSA)),
+            (false, false) => None,
+        }
+    }
+
     /// Le azioni in ordine; si ferma prima di un'azione col mouse se la zona
     /// e' cambiata dal fotogramma `numero` o se una persona ha preso il mouse.
     fn agisci(&mut self, numero: u64, azioni: &[Azione]) -> Result<Value, Errore> {
-        if self.occhi.vista().pausa {
-            return Err(errore(
-                "pausa_persona",
-                "una persona ha mosso il mouse del PC: manda riprendi",
-            ));
+        if let Some((codice, testo)) = self.in_pausa() {
+            return Err(errore(codice, testo));
         }
         let f = self.occhi.tenuto(numero).ok_or_else(|| {
             errore(
@@ -700,18 +760,10 @@ impl Pilota {
                     "ultimo_fotogramma": ultimo,
                 }))
             };
-            let (pausa, ultimo) = {
-                let v = self.occhi.vista();
-                (v.pausa, v.ultimo.clone())
-            };
+            let ultimo = self.occhi.vista().ultimo.clone();
             let n = ultimo.as_ref().map_or(0, |u| u.numero);
-            if pausa {
-                return Err(ferma(
-                    "pausa_persona",
-                    "una persona ha mosso il mouse del PC: manda riprendi",
-                    &esiti,
-                    n,
-                ));
+            if let Some((codice, testo)) = self.in_pausa() {
+                return Err(ferma(codice, testo, &esiti, n));
             }
             if let (Some((x, y)), Some(u)) = (pronta.zona, &ultimo) {
                 if zona_cambiata(&f, u, x, y) {
@@ -757,6 +809,28 @@ impl Pilota {
             "ultimo_fotogramma": self.occhi.vista().numero,
         }))
     }
+}
+
+/// Il conto della pausa finito, i messaggi per la chat e le righe del
+/// registro della pausa: anche se il pilota non chiede niente.
+fn custodisci(occhi: &Occhi, ora: Instant, chat: &dyn Chat, registro: &mut Registro) {
+    let (messaggi, righe) = occhi.da_fare(ora);
+    for m in messaggi {
+        chat.manda(m.testo());
+    }
+    for riga in righe {
+        if let Err(e) = registro.scrivi(riga) {
+            eprintln!("remotek-cli: {e}");
+        }
+    }
+}
+
+fn custode(occhi: Arc<Occhi>, chat: Box<dyn Chat>, mut registro: Registro) {
+    // Un thread fuori da Tokio, fino all'uscita del CLI.
+    std::thread::spawn(move || loop {
+        std::thread::sleep(PASSO_CUSTODE);
+        custodisci(&occhi, Instant::now(), &*chat, &mut registro);
+    });
 }
 
 /// Un pilota alla volta: chi si collega mentre un altro e' servito riceve
@@ -932,8 +1006,8 @@ pub(in crate::remotek::cli) fn schermo(
             "la registrazione automatica delle sessioni e' accesa: il CLI non registra".to_owned(),
         );
     }
-    let registro = match Registro::apri(registro) {
-        Ok(r) => r,
+    let (registro, gemello) = match Registro::apri(registro).and_then(|r| Ok((r.gemello()?, r))) {
+        Ok((g, r)) => (r, g),
         Err(e) => return uso(e),
     };
     let ascolto = match crea_socket(socket) {
@@ -961,6 +1035,7 @@ pub(in crate::remotek::cli) fn schermo(
                     orologio: Box::new(OrologioVero(Instant::now())),
                 };
                 ascolta(ascolto, Arc::new(Mutex::new(pilota)));
+                custode(occhi.clone(), Box::new(session.clone()), gemello);
                 *segnale
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fine);
@@ -979,6 +1054,7 @@ pub(in crate::remotek::cli) fn schermo(
 #[cfg(test)]
 mod tests {
     use super::super::tests::immagine;
+    use super::super::{Messaggio, CHAT_FERMO, CHAT_PAUSA, CHAT_RIPARTITO, CONTO_PAUSA};
     use super::*;
     use std::io::Read;
 
@@ -1084,14 +1160,17 @@ mod tests {
     }
 
     /// Un orologio che avanza solo quando si dorme.
-    struct OrologioFinto(Mutex<Duration>);
+    struct OrologioFinto(Instant, Mutex<Duration>);
 
     impl Orologio for OrologioFinto {
         fn ora(&self) -> Duration {
-            *self.0.lock().unwrap()
+            *self.1.lock().unwrap()
+        }
+        fn adesso(&self) -> Instant {
+            self.0 + self.ora()
         }
         fn dormi(&self, d: Duration) {
-            *self.0.lock().unwrap() += d;
+            *self.1.lock().unwrap() += d;
         }
     }
 
@@ -1106,7 +1185,7 @@ mod tests {
             registro: Registro::apri(&c).unwrap(),
             fine,
             mani: Box::new(mani.clone()),
-            orologio: Box::new(OrologioFinto(Mutex::new(Duration::ZERO))),
+            orologio: Box::new(OrologioFinto(Instant::now(), Mutex::new(Duration::ZERO))),
         };
         (pilota, eventi, c, mani)
     }
@@ -1401,8 +1480,140 @@ mod tests {
         assert_eq!(chiedi(&mut p, agisci)["errore"]["codice"], "pausa_persona");
         assert!(mani.0.lock().unwrap().is_empty());
         assert_eq!(chiedi(&mut p, r#"{"cmd":"riprendi"}"#)["ok"], true);
-        assert_eq!(chiedi(&mut p, r#"{"cmd":"stato"}"#)["pausa"], false);
+        let stato = chiedi(&mut p, r#"{"cmd":"stato"}"#);
+        assert_eq!(
+            (&stato["pausa"], &stato["ripreso_da"]),
+            (&json!(false), &json!("pilota"))
+        );
         assert_eq!(chiedi(&mut p, agisci)["ok"], true);
+        let uscita = |p: &Pilota| p.occhi.da_fare(p.orologio.adesso()).0;
+        assert_eq!(uscita(&p), [Messaggio::Pausa, Messaggio::Ripartito]);
+        // Gia' ripartito: niente in chat.
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"riprendi"}"#)["ok"], true);
+        assert!(uscita(&p).is_empty());
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    /// La chat finta tiene i messaggi mandati.
+    #[derive(Default)]
+    struct ChatFinta(Mutex<Vec<String>>);
+
+    impl Chat for ChatFinta {
+        fn manda(&self, testo: &str) {
+            self.0.lock().unwrap().push(testo.to_owned());
+        }
+    }
+
+    /// Un giro del custode all'ora dell'orologio finto: i messaggi mandati.
+    fn giro(p: &Pilota, chat: &ChatFinta, registro: &mut Registro) -> Vec<String> {
+        custodisci(&p.occhi, p.orologio.adesso(), chat, registro);
+        std::mem::take(&mut *chat.0.lock().unwrap())
+    }
+
+    const STATO: &str = r#"{"cmd":"stato"}"#;
+    const CLIC: &str = r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":1,"y":1}]}"#;
+
+    fn pausa_nello_stato(p: &mut Pilota) -> [Value; 4] {
+        let s = chiedi(p, STATO);
+        ["pausa", "fermo", "ripresa_fra_ms", "ripreso_da"].map(|k| s[k].clone())
+    }
+
+    /// Le righe della pausa e della chat nel registro.
+    fn righe_della_pausa(c: &Path) -> Vec<Value> {
+        let righe = fs::read_to_string(c.join(RIGHE_DEL_REGISTRO)).unwrap();
+        righe
+            .lines()
+            .map(|r| serde_json::from_str::<Value>(r).unwrap())
+            .filter(|r| r.get("pausa").is_some() || r.get("chat").is_some())
+            .map(|mut r| {
+                r.as_object_mut().unwrap().remove("ora");
+                r
+            })
+            .collect()
+    }
+
+    #[test]
+    fn la_pausa_riparte_da_sola_dopo_il_conto() {
+        let (mut p, c, mani) = con_fotogramma("pausa-conto");
+        let (chat, mut gemello) = (ChatFinta::default(), p.registro.gemello().unwrap());
+        p.occhi.cursore(p.orologio.adesso());
+        p.orologio.dormi(Duration::from_secs(1));
+        // Tre movimenti: un solo messaggio.
+        for _ in 0..3 {
+            p.occhi.cursore(p.orologio.adesso());
+        }
+        assert_eq!(giro(&p, &chat, &mut gemello), [CHAT_PAUSA]);
+        // Un movimento dopo 6 s riporta il conto a 10 s.
+        p.orologio.dormi(Duration::from_secs(6));
+        p.occhi.cursore(p.orologio.adesso());
+        assert!(giro(&p, &chat, &mut gemello).is_empty());
+        let attesa = [json!(true), json!(false), json!(10_000), Value::Null];
+        assert_eq!(pausa_nello_stato(&mut p), attesa);
+        assert_eq!(chiedi(&mut p, CLIC)["errore"]["codice"], "pausa_persona");
+        p.orologio.dormi(CONTO_PAUSA - Duration::from_millis(1));
+        assert!(giro(&p, &chat, &mut gemello).is_empty());
+        // A conto finito riparte senza che il pilota chieda niente.
+        p.orologio.dormi(Duration::from_millis(1));
+        assert_eq!(giro(&p, &chat, &mut gemello), [CHAT_RIPARTITO]);
+        let ripreso = [json!(false), json!(false), Value::Null, json!("conto")];
+        assert_eq!(pausa_nello_stato(&mut p), ripreso);
+        assert!(mani.0.lock().unwrap().is_empty());
+        assert_eq!(chiedi(&mut p, CLIC)["ok"], true);
+        assert_eq!(
+            righe_della_pausa(&c),
+            [
+                json!({"pausa": "entrata", "messaggio": "pausa"}),
+                json!({"pausa": "ripresa", "da": "conto", "rinvii": 3, "messaggio": "ripartito"}),
+            ]
+        );
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn la_persona_ferma_e_fa_ripartire_dalla_chat() {
+        let (mut p, c, _) = con_fotogramma("pausa-chat");
+        let (chat, mut gemello) = (ChatFinta::default(), p.registro.gemello().unwrap());
+        let mut scrive = |p: &Pilota, testo: &str| {
+            p.occhi.chat(testo, p.orologio.adesso());
+            giro(p, &chat, &mut gemello)
+        };
+        // Fermo anche fuori dalla pausa; ripetuto non manda niente.
+        assert_eq!(scrive(&p, " Stop "), [CHAT_FERMO]);
+        assert!(scrive(&p, "FERMO").is_empty());
+        assert!(scrive(&p, "■").is_empty());
+        let fermo = [json!(true), json!(true), Value::Null, Value::Null];
+        assert_eq!(pausa_nello_stato(&mut p), fermo);
+        assert_eq!(chiedi(&mut p, CLIC)["errore"]["codice"], "fermo_persona");
+        let r = chiedi(&mut p, r#"{"cmd":"riprendi"}"#);
+        assert_eq!(r["errore"]["codice"], "fermo_persona");
+        // Ne' il mouse ne' il tempo lo fanno ripartire; gli altri messaggi si ignorano.
+        p.occhi.cursore(p.orologio.adesso());
+        p.occhi.cursore(p.orologio.adesso());
+        p.orologio.dormi(Duration::from_secs(60));
+        assert!(scrive(&p, "Sono Mario Rossi, 333 1234567").is_empty());
+        assert_eq!(pausa_nello_stato(&mut p), fermo);
+        for riparti in ["  Continua", "▶", "PLAY "] {
+            assert_eq!(scrive(&p, riparti), [CHAT_RIPARTITO]);
+            let ripreso = [json!(false), json!(false), Value::Null, json!("persona")];
+            assert_eq!(pausa_nello_stato(&mut p), ripreso);
+            assert!(scrive(&p, riparti).is_empty());
+            assert_eq!(scrive(&p, "stop"), [CHAT_FERMO]);
+        }
+        // Continua toglie anche la pausa col conto.
+        assert_eq!(scrive(&p, "continua"), [CHAT_RIPARTITO]);
+        p.occhi.cursore(p.orologio.adesso());
+        assert_eq!(scrive(&p, "continua"), [CHAT_PAUSA, CHAT_RIPARTITO]);
+        let righe = fs::read_to_string(c.join(RIGHE_DEL_REGISTRO)).unwrap();
+        for testo in ["Mario", "333", "Continua", "PLAY", "■", "▶"] {
+            assert!(!righe.contains(testo), "{testo} nel registro");
+        }
+        let righe = righe_della_pausa(&c);
+        assert_eq!(righe[0], json!({"chat": "fermo"}));
+        assert_eq!(righe[1], json!({"pausa": "fermo", "messaggio": "fermo"}));
+        assert!(righe.contains(&json!({"chat": "altro"})));
+        let ripresa =
+            json!({"pausa": "ripresa", "da": "persona", "rinvii": 0, "messaggio": "ripartito"});
+        assert!(righe.contains(&ripresa));
         fs::remove_dir_all(&c).unwrap();
     }
 

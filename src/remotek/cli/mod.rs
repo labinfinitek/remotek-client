@@ -82,7 +82,8 @@ const USO: &str = "uso:
                                riga JSON per richiesta e una per risposta, sempre con \"ok\" e, se
                                false, \"errore\" con codice e testo; righe fino a 64 KiB:
                                  {\"cmd\":\"stato\"}    collegato, diretta o relay, monitor, ultimo
-                                                    fotogramma, pausa
+                                                    fotogramma, pausa, fermo, ripresa_fra_ms,
+                                                    ripreso_da (conto, persona, pilota)
                                  {\"cmd\":\"osserva\"}  l'ultimo fotogramma, lato lungo al massimo
                                                     1280 px, in un file PNG nuovo del registro
                                  {\"cmd\":\"zoom\",\"fotogramma\":N,\"x\":..,\"y\":..,\"w\":..,\"h\":..}
@@ -98,11 +99,16 @@ const USO: &str = "uso:
                                                     32x32 px fra N e l'ultimo fotogramma
                                                     (zona_cambiata: si ferma li'); dopo ogni azione
                                                     un esito: quiete, nessun_cambiamento, tetto
-                                 {\"cmd\":\"riprendi\"} toglie la pausa
+                                 {\"cmd\":\"riprendi\"} toglie la pausa (non il fermo: fermo_persona)
                                  {\"cmd\":\"chiudi\"}   chiude la sessione
                                se il cursore del PC si muove senza input del CLI da 500 ms (una
-                               persona al mouse) va in pausa: agisci risponde pausa_persona
-                               fino a riprendi;
+                               persona al mouse) va in pausa: agisci risponde pausa_persona,
+                               il CLI lo scrive nella chat della sessione e riparte da solo dopo
+                               10 s senza movimenti (ogni movimento riporta il conto a 10 s),
+                               prima se la persona scrive continua, play o il simbolo play, o
+                               con riprendi; se la persona scrive stop, fermo o il simbolo stop
+                               (anche fuori dalla pausa) l'agente resta fermo finche' non scrive
+                               continua: agisci e riprendi rispondono fermo_persona;
                                il registro (cartella creata 0700; se c'e' dev'essere dell'utente
                                e chiusa agli altri) tiene ogni immagine consegnata e registro.jsonl,
                                una riga per comando e per azione (di scrivi solo la lunghezza

@@ -12,6 +12,7 @@ pub(super) mod pilota;
 use hbb_common::chrono::{DateTime, SecondsFormat, Utc};
 use hbb_common::message_proto::DisplayInfo;
 use image::{imageops::FilterType, Rgb, RgbImage};
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -41,6 +42,17 @@ pub(super) const SOGLIA_ZONA: f64 = 0.05;
 pub(super) const ESCLUSIONE_PC: Duration = Duration::from_millis(300);
 /// Il margine per la rete fra il nostro input e la posizione del PC.
 pub(super) const MARGINE_PAUSA: Duration = Duration::from_millis(200);
+/// La pausa finisce da sola se la persona non tocca il mouse per tanto:
+/// ogni suo movimento lo riporta all'inizio.
+pub(super) const CONTO_PAUSA: Duration = Duration::from_secs(10);
+/// I messaggi del CLI nella chat della sessione (la persona al PC li legge).
+pub(super) const CHAT_PAUSA: &str = "⏸ Agente in pausa: hai mosso il mouse. Riparto da solo fra 10 s se non lo tocchi. Scrivi continua per ripartire subito, stop per tenerlo fermo.";
+pub(super) const CHAT_RIPARTITO: &str = "▶ Ripartito";
+pub(super) const CHAT_FERMO: &str = "■ Fermo: scrivi continua per ripartire";
+/// I messaggi della persona (senza maiuscole e spazi ai lati) che fanno
+/// ripartire subito e che tengono fermo l'agente.
+const CHAT_RIPARTI: [&str; 3] = ["continua", "▶", "play"];
+const CHAT_STOP: [&str; 3] = ["stop", "fermo", "■"];
 /// Dopo un'azione: entro quanto deve cambiare qualcosa...
 pub(super) const ENTRO: Duration = Duration::from_secs(1);
 /// ...quanto deve restare fermo dopo il cambiamento...
@@ -327,6 +339,47 @@ pub(super) fn persona_al_mouse(ultimo_input: Option<Instant>, ora: Instant) -> b
     })
 }
 
+/// Un messaggio del CLI nella chat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Messaggio {
+    Pausa,
+    Ripartito,
+    Fermo,
+}
+
+impl Messaggio {
+    pub(super) fn testo(self) -> &'static str {
+        match self {
+            Messaggio::Pausa => CHAT_PAUSA,
+            Messaggio::Ripartito => CHAT_RIPARTITO,
+            Messaggio::Fermo => CHAT_FERMO,
+        }
+    }
+
+    fn nome(self) -> &'static str {
+        match self {
+            Messaggio::Pausa => "pausa",
+            Messaggio::Ripartito => "ripartito",
+            Messaggio::Fermo => "fermo",
+        }
+    }
+}
+
+/// Cosa chiede un messaggio della persona: `riparti`, `fermo` o `altro`
+/// (il nome che va nel registro: il testo mai, puo' avere dati personali).
+pub(super) fn dalla_chat(testo: &str) -> &'static str {
+    let t = testo.trim().to_lowercase();
+    // "▶" dalla tastiera delle emoji arriva con il selettore di variante.
+    let t = t.trim_end_matches('\u{fe0f}');
+    if CHAT_RIPARTI.contains(&t) {
+        "riparti"
+    } else if CHAT_STOP.contains(&t) {
+        "fermo"
+    } else {
+        "altro"
+    }
+}
+
 /// Le opzioni della sessione che accenderebbero audio, appunti, file e
 /// privacy (src/client.rs, `get_option_message`): spente. Quello che arriva
 /// lo stesso si scarta (`io_loop` guarda `disable_*`, i metodi dei file del
@@ -435,12 +488,68 @@ pub(super) struct Vista {
     /// L'ultima miniatura e quando l'ha calcolata il thread del video.
     miniatura: Option<Arc<Miniatura>>,
     calcolata: Option<Instant>,
-    /// Una persona ha mosso il mouse: `agisci` non fa niente fino a
-    /// `riprendi`.
+    /// Una persona ha mosso il mouse (o scritto stop): `agisci` non fa
+    /// niente fino alla ripresa.
     pub(super) pausa: bool,
+    /// La persona ha scritto stop: pausa senza conto, fino a continua.
+    pub(super) fermo: bool,
+    /// Quando la pausa finisce da sola (con `pausa` e senza `fermo`).
+    ripresa: Option<Instant>,
+    pub(super) ripreso_da: Option<&'static str>,
+    /// I movimenti che hanno riportato indietro il conto di questa pausa.
+    rinvii: u32,
+    /// Per la chat e per il registro: li manda il custode (`pilota`).
+    uscita: Vec<Messaggio>,
+    righe: Vec<Value>,
     /// Il primo `CursorPosition` (lo snapshot) e' arrivato.
     cursore_visto: bool,
     ultimo_input: Option<Instant>,
+}
+
+impl Vista {
+    fn annuncia(&mut self, m: Messaggio, mut riga: Value) {
+        riga["messaggio"] = m.nome().into();
+        self.uscita.push(m);
+        self.righe.push(riga);
+    }
+
+    /// Un movimento della persona: pausa col conto, o il conto da capo.
+    fn persona_al_mouse(&mut self, ora: Instant) {
+        if self.fermo {
+            return;
+        }
+        if self.pausa {
+            self.rinvii += 1;
+        } else {
+            self.pausa = true;
+            self.annuncia(Messaggio::Pausa, json!({"pausa": "entrata"}));
+        }
+        self.ripresa = Some(ora + CONTO_PAUSA);
+    }
+
+    /// Fine della pausa (e del fermo): `da` e' `conto`, `persona` o `pilota`.
+    pub(super) fn riprendi(&mut self, da: &'static str) {
+        (self.pausa, self.fermo, self.ripresa) = (false, false, None);
+        self.ripreso_da = Some(da);
+        let rinvii = std::mem::take(&mut self.rinvii);
+        let riga = json!({"pausa": "ripresa", "da": da, "rinvii": rinvii});
+        self.annuncia(Messaggio::Ripartito, riga);
+    }
+
+    /// La pausa finita da sola se il conto e' arrivato a zero.
+    pub(super) fn al_momento(&mut self, ora: Instant) {
+        if self.pausa && !self.fermo && self.ripresa.is_some_and(|r| ora >= r) {
+            self.riprendi("conto");
+        }
+    }
+
+    /// Quanto manca alla ripresa da sola; `None` senza pausa o se fermo.
+    pub(super) fn ripresa_fra(&self, ora: Instant) -> Option<Duration> {
+        match self.ripresa {
+            Some(r) if self.pausa && !self.fermo => Some(r.saturating_duration_since(ora)),
+            _ => None,
+        }
+    }
 }
 
 /// Lo stato condiviso fra il `Gestore` della sessione e il pilota.
@@ -511,8 +620,32 @@ impl Occhi {
         if !v.cursore_visto {
             v.cursore_visto = true;
         } else if persona_al_mouse(v.ultimo_input, ora) {
-            v.pausa = true;
+            v.persona_al_mouse(ora);
         }
+    }
+
+    /// Un messaggio della persona nella chat (`new_message`).
+    pub(super) fn chat(&self, testo: &str, ora: Instant) {
+        let mut v = self.vista();
+        v.al_momento(ora);
+        let chiesto = dalla_chat(testo);
+        v.righe.push(json!({"chat": chiesto}));
+        match chiesto {
+            "riparti" if v.pausa => v.riprendi("persona"),
+            "fermo" if !v.fermo => {
+                (v.pausa, v.fermo, v.ripresa) = (true, true, None);
+                v.annuncia(Messaggio::Fermo, json!({"pausa": "fermo"}));
+            }
+            _ => {}
+        }
+    }
+
+    /// Per il custode: la ripresa se il conto e' finito, poi i messaggi
+    /// per la chat e le righe per il registro.
+    pub(super) fn da_fare(&self, ora: Instant) -> (Vec<Messaggio>, Vec<Value>) {
+        let mut v = self.vista();
+        v.al_momento(ora);
+        (std::mem::take(&mut v.uscita), std::mem::take(&mut v.righe))
     }
 
     pub(super) fn monitor(&self, displays: &[DisplayInfo]) {
@@ -827,6 +960,27 @@ pub(super) mod tests {
         assert!(c.show_remote_cursor.v);
         assert!(c.disable_audio.v && c.disable_clipboard.v && !c.privacy_mode.v);
         assert!(!c.follow_remote_cursor.v && !c.lock_after_session_end.v);
+        assert!(CHAT_PAUSA.contains(&format!("{} s", CONTO_PAUSA.as_secs())));
+    }
+
+    #[test]
+    fn i_messaggi_della_persona() {
+        for t in [
+            "continua",
+            " Continua ",
+            "▶",
+            "▶\u{fe0f}",
+            "PLAY",
+            "\tplay\n",
+        ] {
+            assert_eq!(dalla_chat(t), "riparti", "{t:?}");
+        }
+        for t in ["stop", "  STOP", "Fermo ", "■"] {
+            assert_eq!(dalla_chat(t), "fermo", "{t:?}");
+        }
+        for t in ["", "continua pure", "non ti fermare", "stop!", "⏸"] {
+            assert_eq!(dalla_chat(t), "altro", "{t:?}");
+        }
     }
 
     #[test]

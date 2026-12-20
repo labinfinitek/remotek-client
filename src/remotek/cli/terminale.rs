@@ -317,7 +317,12 @@ impl InvokeUiSession for Gestore {
     fn job_error(&self, _: i32, _: String, _: i32) {}
     fn job_done(&self, _: i32, _: i32) {}
     fn clear_all_jobs(&self) {}
-    fn new_message(&self, _: String) {}
+    fn new_message(&self, testo: String) {
+        // Con schermo: la persona al PC ferma o fa ripartire l'agente.
+        if let Some(occhi) = &self.schermo {
+            occhi.chat(&testo, std::time::Instant::now());
+        }
+    }
     fn update_transfer_list(&self) {}
     fn load_last_job(&self, _: i32, _: &str, _: bool) {}
     fn update_folder_files(&self, _: i32, _: &Vec<FileEntry>, _: String, _: bool, _: bool) {}

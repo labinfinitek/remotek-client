@@ -13,9 +13,11 @@ rilasciate non si riscrivono.
 
 ### Aggiunto
 - `remotek-cli schermo <ID>` (ADR-0039, fase A, solo Linux): una sessione di controllo normale col PC, accettata dal cliente come per un tecnico, per l'agente che lavora sullo schermo; solo verso gli ID del file `--ammessi`; il pilota chiede da un socket Unix lo stato, l'ultimo fotogramma ridotto (`osserva`), un dettaglio a piena risoluzione (`zoom`) e le azioni (`agisci`: clic, doppio, destro, trascina, scrivi, tasto, rotella, ognuna con l'esito di quello che e' cambiato sullo schermo; si ferma se lo schermo attorno al punto e' cambiato o se una persona muove il mouse del PC, fino a `riprendi`); ogni immagine, comando e azione resta nella cartella `--registro` (del testo scritto solo la lunghezza). Il PC non cambia.
+- `remotek-cli schermo`: quando una persona muove il mouse del PC l'agente va in pausa e lo dice nella chat della sessione (la casella "Scrivi un messaggio" della finestra di Remotek sul PC); riparte da solo dopo 10 s in cui il mouse non si muove, subito se la persona scrive `continua` (o `play`, `▶`); con `stop` (o `fermo`, `■`) la persona tiene fermo l'agente, anche quando non e' in pausa, finche' non scrive di ripartire. Il pilota vede nello stato se e' fermo, fra quanto riparte e chi l'ha fatto ripartire. Del messaggio della persona il registro tiene solo cosa si e' riconosciuto, mai il testo. Il PC non cambia.
 - `remotek-cli terminal`, `exec` e `tunnel` accettano `--relay`: vanno subito dal relay del server senza provare la connessione diretta, per i PC dietro reti dove la diretta si apre ma non passa (i servizi fissi risparmiano il primo tentativo; remotek-client#91).
 
 ### Corretto
+- `remotek-cli schermo`: la pausa per la persona al mouse non scattava mai, perche' il CLI spegneva il cursore remoto e senza quello il PC non manda la posizione del mouse; ora la chiede (la forma del cursore che arriva con lei si scarta).
 - `remotek-cli` (tunnel, terminal, exec): quando la connessione diretta col PC si apre ma il PC non risponde (usciva con "deadline has elapsed", per esempio da una rete con IP pubblico diverso da quello del server verso un PC dietro NAT), riprova una volta dal relay del server, come il pulsante del client grafico, e lo dice su stderr (remotek-client#90).
 
 ## [remotek-1.4.9-14] - 2026-12-11

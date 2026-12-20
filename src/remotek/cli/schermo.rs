@@ -14,12 +14,39 @@ use hbb_common::message_proto::DisplayInfo;
 use image::{imageops::FilterType, Rgb, RgbImage};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Il lato lungo dell'immagine che il pilota guarda (mai ingrandita).
 pub(super) const LATO_OSSERVA: u32 = 1280;
 /// I fotogrammi consegnati con osserva che restano in memoria per zoom (e
 /// agisci): pochi, perche' un 1920x1080 sono 8 MB.
 pub(super) const TENUTI: usize = 4;
+/// Il lato lungo della miniatura in grigio dei confronti.
+pub(super) const LATO_MINIATURA: usize = 160;
+/// Campioni per lato di ogni cella della miniatura: 4x4 letture, non tutta.
+const CAMPIONI_CELLA: usize = 4;
+/// Il thread del video calcola una miniatura al massimo ogni tanto.
+pub(super) const OGNI_MINIATURA: Duration = Duration::from_millis(40);
+/// Un grigio (0-255) che cambia piu' di cosi' conta come cambiato.
+pub(super) const SOGLIA_GRIGIO: u8 = 16;
+/// Due miniature differiscono se cambiano almeno tante celle (un cursore
+/// di testo che lampeggia ne tocca di solito una).
+pub(super) const SOGLIA_CELLE: usize = 2;
+/// Il lato della zona attorno al punto di un'azione col mouse, pixel veri.
+pub(super) const LATO_ZONA: usize = 32;
+/// La zona e' cambiata se cambia piu' di questa frazione dei suoi pixel.
+pub(super) const SOGLIA_ZONA: f64 = 0.05;
+/// Il PC non manda la posizione del cursore alla connessione che ha mosso il
+/// mouse negli ultimi 300 ms (`run_pos`, src/server/input_service.rs).
+pub(super) const ESCLUSIONE_PC: Duration = Duration::from_millis(300);
+/// Il margine per la rete fra il nostro input e la posizione del PC.
+pub(super) const MARGINE_PAUSA: Duration = Duration::from_millis(200);
+/// Dopo un'azione: entro quanto deve cambiare qualcosa...
+pub(super) const ENTRO: Duration = Duration::from_secs(1);
+/// ...quanto deve restare fermo dopo il cambiamento...
+pub(super) const QUIETE: Duration = Duration::from_millis(300);
+/// ...e quando si smette di aspettare.
+pub(super) const TETTO: Duration = Duration::from_millis(3500);
 
 /// L'ordine dei byte di un pixel nel fotogramma decodificato
 /// (`scrap::ImageFormat`, con i nomi di libyuv).
@@ -128,9 +155,176 @@ impl Fotogramma {
         image::imageops::resize(&intero, w, h, FilterType::Triangle)
     }
 
+    /// La miniatura in grigio: lato lungo `LATO_MINIATURA` (mai piu' grande
+    /// del fotogramma), ogni cella la media di `CAMPIONI_CELLA`^2 pixel.
+    pub(super) fn miniatura(&self) -> Miniatura {
+        let lato = self.w.max(self.h);
+        let m = LATO_MINIATURA.min(lato);
+        let (w, h) = ((self.w * m / lato).max(1), (self.h * m / lato).max(1));
+        let mut grigi = Vec::with_capacity(w * h);
+        let campione = |i: usize, k: usize, celle: usize, vero: usize| {
+            (i * vero + (2 * k + 1) * vero / (2 * CAMPIONI_CELLA)) / celle
+        };
+        for cy in 0..h {
+            for cx in 0..w {
+                let mut somma = 0u32;
+                for ky in 0..CAMPIONI_CELLA {
+                    for kx in 0..CAMPIONI_CELLA {
+                        let x = campione(cx, kx, w, self.w).min(self.w - 1);
+                        let y = campione(cy, ky, h, self.h).min(self.h - 1);
+                        somma += u32::from(grigio(self.pixel(x, y)));
+                    }
+                }
+                grigi.push((somma / (CAMPIONI_CELLA * CAMPIONI_CELLA) as u32) as u8);
+            }
+        }
+        Miniatura {
+            numero: self.numero,
+            w,
+            h,
+            grigi,
+        }
+    }
+
     pub(super) fn ora_di_arrivo(&self) -> String {
         self.arrivo.to_rfc3339_opts(SecondsFormat::Millis, true)
     }
+}
+
+fn grigio([r, g, b]: [u8; 3]) -> u8 {
+    ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8) as u8
+}
+
+fn diverso(a: u8, b: u8) -> bool {
+    a.abs_diff(b) > SOGLIA_GRIGIO
+}
+
+/// Un fotogramma in piccolo e in grigio, per i confronti.
+#[derive(Debug, PartialEq)]
+pub(super) struct Miniatura {
+    pub(super) numero: u64,
+    w: usize,
+    h: usize,
+    grigi: Vec<u8>,
+}
+
+impl Miniatura {
+    /// Oltre la soglia, mai byte per byte.
+    pub(super) fn differisce(&self, altra: &Miniatura) -> bool {
+        if (self.w, self.h) != (altra.w, altra.h) {
+            return true;
+        }
+        let celle = self
+            .grigi
+            .iter()
+            .zip(&altra.grigi)
+            .filter(|(a, b)| diverso(**a, **b))
+            .count();
+        celle >= SOGLIA_CELLE
+    }
+}
+
+/// La zona `LATO_ZONA` attorno al pixel vero (x, y) e' cambiata fra `prima`
+/// (il fotogramma che il pilota ha guardato) e `dopo` (l'ultimo arrivato).
+pub(super) fn zona_cambiata(prima: &Fotogramma, dopo: &Fotogramma, x: usize, y: usize) -> bool {
+    if (prima.w, prima.h, prima.monitor) != (dopo.w, dopo.h, dopo.monitor) {
+        return true;
+    }
+    let lato = |c: usize, n: usize| {
+        let inizio = c
+            .saturating_sub(LATO_ZONA / 2)
+            .min(n.saturating_sub(LATO_ZONA));
+        inizio..(inizio + LATO_ZONA).min(n)
+    };
+    let (xs, ys) = (lato(x, prima.w), lato(y, prima.h));
+    let totale = xs.len() * ys.len();
+    let cambiati = ys
+        .flat_map(|y| xs.clone().map(move |x| (x, y)))
+        .filter(|(x, y)| diverso(grigio(prima.pixel(*x, *y)), grigio(dopo.pixel(*x, *y))))
+        .count();
+    cambiati as f64 > totale as f64 * SOGLIA_ZONA
+}
+
+/// Come e' finita l'attesa dopo un'azione.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Esito {
+    /// Cambiato entro `ENTRO`, poi fermo per `QUIETE`.
+    Quiete,
+    NessunCambiamento,
+    /// Ancora in movimento dopo `TETTO`.
+    Tetto,
+}
+
+impl Esito {
+    pub(super) fn nome(self) -> &'static str {
+        match self {
+            Esito::Quiete => "quiete",
+            Esito::NessunCambiamento => "nessun_cambiamento",
+            Esito::Tetto => "tetto",
+        }
+    }
+}
+
+/// L'attesa dopo un'azione, su un orologio qualunque (i test ne usano uno
+/// finto): a ogni `passo` la miniatura piu' recente.
+pub(super) struct Attesa {
+    inizio: Duration,
+    precedente: Option<Arc<Miniatura>>,
+    cambiato: Option<Duration>,
+    mosso: Duration,
+}
+
+impl Attesa {
+    /// `riferimento`: la miniatura di prima dell'azione.
+    pub(super) fn nuova(inizio: Duration, riferimento: Option<Arc<Miniatura>>) -> Self {
+        Self {
+            inizio,
+            precedente: riferimento,
+            cambiato: None,
+            mosso: inizio,
+        }
+    }
+
+    pub(super) fn passo(
+        &mut self,
+        ora: Duration,
+        attuale: Option<Arc<Miniatura>>,
+    ) -> Option<Esito> {
+        if let Some(m) = attuale {
+            let (nuova, cambia) = match &self.precedente {
+                Some(p) => (p.numero != m.numero, m.differisce(p)),
+                None => (true, true),
+            };
+            if nuova {
+                if cambia {
+                    self.cambiato.get_or_insert(ora);
+                    self.mosso = ora;
+                }
+                self.precedente = Some(m);
+            }
+        }
+        let trascorso = ora.saturating_sub(self.inizio);
+        match self.cambiato {
+            None if trascorso >= ENTRO => Some(Esito::NessunCambiamento),
+            Some(_) if ora.saturating_sub(self.mosso) >= QUIETE => Some(Esito::Quiete),
+            Some(_) if trascorso >= TETTO => Some(Esito::Tetto),
+            _ => None,
+        }
+    }
+
+    /// Dopo quanto dall'azione e' cambiato qualcosa.
+    pub(super) fn cambiato_dopo(&self) -> Option<Duration> {
+        self.cambiato.map(|c| c.saturating_sub(self.inizio))
+    }
+}
+
+/// Una posizione del cursore del PC che non e' lo snapshot iniziale vuol
+/// dire una persona (o un programma) al mouse se il CLI non ha mandato input
+/// da piu' di `ESCLUSIONE_PC` + `MARGINE_PAUSA`.
+pub(super) fn persona_al_mouse(ultimo_input: Option<Instant>, ora: Instant) -> bool {
+    ultimo_input.map_or(true, |t| {
+        ora.saturating_duration_since(t) > ESCLUSIONE_PC + MARGINE_PAUSA
+    })
 }
 
 /// Le opzioni della sessione che accenderebbero audio, appunti, file e
@@ -178,6 +372,16 @@ pub(super) fn scala(w: u32, h: u32) -> f64 {
     f64::from(misure_ridotte(w, h).0) / f64::from(w.max(1))
 }
 
+/// Un punto dell'immagine ridotta (`ridotta` pixel sul lato) nel pixel vero
+/// (`vera` pixel) che contiene il suo centro; `None` fuori dall'immagine.
+pub(super) fn al_vero(v: f64, ridotta: u32, vera: u32) -> Option<u32> {
+    if !(0.0..f64::from(ridotta)).contains(&v) {
+        return None;
+    }
+    let p = ((v.floor() + 0.5) * f64::from(vera) / f64::from(ridotta)).floor() as u32;
+    Some(p.min(vera.saturating_sub(1)))
+}
+
 /// Un rettangolo dell'immagine ridotta in pixel veri, allargato al pixel
 /// vero intero; `None` se vuoto o fuori dall'immagine.
 pub(super) fn rettangolo_al_vero(
@@ -221,6 +425,15 @@ pub(super) struct Vista {
     pub(super) ultimo: Option<Arc<Fotogramma>>,
     /// Gli ultimi fotogrammi consegnati al pilota, il piu' vecchio davanti.
     pub(super) tenuti: VecDeque<Arc<Fotogramma>>,
+    /// L'ultima miniatura e quando l'ha calcolata il thread del video.
+    miniatura: Option<Arc<Miniatura>>,
+    calcolata: Option<Instant>,
+    /// Una persona ha mosso il mouse: `agisci` non fa niente fino a
+    /// `riprendi`.
+    pub(super) pausa: bool,
+    /// Il primo `CursorPosition` (lo snapshot) e' arrivato.
+    cursore_visto: bool,
+    ultimo_input: Option<Instant>,
 }
 
 /// Lo stato condiviso fra il `Gestore` della sessione e il pilota.
@@ -252,6 +465,46 @@ impl Occhi {
         };
         if copiato {
             v.numero = numero;
+            let ora = Instant::now();
+            if v.calcolata
+                .map_or(true, |t| ora.duration_since(t) >= OGNI_MINIATURA)
+            {
+                v.miniatura = v.ultimo.as_ref().map(|f| Arc::new(f.miniatura()));
+                v.calcolata = Some(ora);
+            }
+        }
+    }
+
+    /// La miniatura dell'ultimo fotogramma: quella del thread del video, o
+    /// calcolata qui se l'ultimo fotogramma e' arrivato fra due campioni.
+    pub(super) fn miniatura(&self) -> Option<Arc<Miniatura>> {
+        let ultimo = {
+            let v = self.vista();
+            match &v.miniatura {
+                Some(m) if m.numero == v.numero => return Some(m.clone()),
+                _ => v.ultimo.clone()?,
+            }
+        };
+        let m = Arc::new(ultimo.miniatura());
+        let mut v = self.vista();
+        if v.numero == m.numero {
+            v.miniatura = Some(m.clone());
+        }
+        Some(m)
+    }
+
+    /// Il CLI manda input al PC adesso.
+    pub(super) fn input(&self, ora: Instant) {
+        self.vista().ultimo_input = Some(ora);
+    }
+
+    /// Un `CursorPosition` del PC (`set_cursor_position`).
+    pub(super) fn cursore(&self, ora: Instant) {
+        let mut v = self.vista();
+        if !v.cursore_visto {
+            v.cursore_visto = true;
+        } else if persona_al_mouse(v.ultimo_input, ora) {
+            v.pausa = true;
         }
     }
 
@@ -342,6 +595,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn coordinate_riportate_al_vero() {
+        // 1920 -> 1280: il pixel ridotto 0 e' il vero 0 o 1, l'ultimo resta dentro.
+        assert_eq!(al_vero(0.0, 1280, 1920), Some(0));
+        assert_eq!(al_vero(640.0, 1280, 1920), Some(960));
+        assert_eq!(al_vero(1279.0, 1280, 1920), Some(1919));
+        assert_eq!(al_vero(1279.99, 1280, 1920), Some(1919));
+        assert_eq!(al_vero(1280.0, 1280, 1920), None);
+        assert_eq!(al_vero(-0.5, 1280, 1920), None);
+        assert_eq!(al_vero(f64::NAN, 1280, 1920), None);
+        // Senza riduzione la coordinata e' quella vera.
+        assert_eq!(al_vero(1023.0, 1024, 1024), Some(1023));
+    }
+
+    #[test]
     fn rettangolo_e_ritaglio() {
         let r = rettangolo_al_vero((10.0, 20.0, 100.0, 50.0), (1280, 720), (1920, 1080));
         assert_eq!(
@@ -405,5 +672,154 @@ pub(super) mod tests {
         assert!(occhi.tenuto(1).is_none());
         assert_eq!(occhi.vista().tenuti.len(), TENUTI);
         assert_eq!(occhi.vista().numero, 2 + TENUTI as u64);
+    }
+
+    /// Un rettangolo bianco nell'immagine BGRA di `immagine`.
+    pub(in crate::remotek::cli) fn bianco(
+        img: &mut scrap::ImageRgb,
+        x0: usize,
+        y0: usize,
+        lato: usize,
+    ) {
+        let riga = img.raw.len() / img.h;
+        for y in y0..y0 + lato {
+            for x in x0..x0 + lato {
+                img.raw[y * riga + x * 4..y * riga + x * 4 + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn miniature_e_soglie() {
+        let img = immagine(1920, 1080, 64);
+        let a = Fotogramma::da_immagine(1, 0, &img).unwrap().miniatura();
+        assert_eq!((a.w, a.h), (160, 90));
+        // Un cursore di testo (2x16 px) non basta; una finestra si'.
+        let mut cursore = img.clone();
+        bianco(&mut cursore, 500, 500, 2);
+        let b = Fotogramma::da_immagine(2, 0, &cursore).unwrap().miniatura();
+        assert!(!b.differisce(&a));
+        let mut finestra = img.clone();
+        bianco(&mut finestra, 500, 500, 100);
+        let c = Fotogramma::da_immagine(3, 0, &finestra)
+            .unwrap()
+            .miniatura();
+        assert!(c.differisce(&a));
+        // Piu' piccolo della miniatura: mai ingrandito.
+        let piccolo = Fotogramma::da_immagine(1, 0, &immagine(40, 10, 1))
+            .unwrap()
+            .miniatura();
+        assert_eq!((piccolo.w, piccolo.h), (40, 10));
+    }
+
+    #[test]
+    fn la_zona_attorno_al_punto() {
+        let img = immagine(1920, 1080, 1);
+        let prima = Fotogramma::da_immagine(1, 0, &img).unwrap();
+        let mut lontano = img.clone();
+        bianco(&mut lontano, 1000, 100, 50);
+        let lontano = Fotogramma::da_immagine(2, 0, &lontano).unwrap();
+        assert!(!zona_cambiata(&prima, &lontano, 100, 100));
+        assert!(zona_cambiata(&prima, &lontano, 1020, 120));
+        // Al bordo la zona resta dentro l'immagine.
+        let mut angolo = img.clone();
+        bianco(&mut angolo, 1900, 1060, 20);
+        let angolo = Fotogramma::da_immagine(3, 0, &angolo).unwrap();
+        assert!(zona_cambiata(&prima, &angolo, 1919, 1079));
+        let altro = Fotogramma::da_immagine(4, 0, &immagine(1280, 1024, 1)).unwrap();
+        assert!(zona_cambiata(&prima, &altro, 10, 10));
+    }
+
+    fn mini(numero: u64, chiare: usize) -> Arc<Miniatura> {
+        let mut grigi = vec![0; 10];
+        grigi[..chiare].fill(255);
+        Arc::new(Miniatura {
+            numero,
+            w: 10,
+            h: 1,
+            grigi,
+        })
+    }
+
+    /// L'attesa su un orologio finto, a passi di `OGNI_MINIATURA`: `arrivi`
+    /// da' la miniatura che c'e' a quel momento (ms dall'azione).
+    fn attendi(arrivi: impl Fn(u64) -> Arc<Miniatura>) -> (Esito, Option<Duration>, Duration) {
+        let mut a = Attesa::nuova(Duration::from_secs(10), Some(mini(1, 0)));
+        let mut ora = Duration::from_secs(10);
+        loop {
+            ora += OGNI_MINIATURA;
+            let ms = (ora - Duration::from_secs(10)).as_millis() as u64;
+            if let Some(e) = a.passo(ora, Some(arrivi(ms))) {
+                return (e, a.cambiato_dopo(), ora - Duration::from_secs(10));
+            }
+        }
+    }
+
+    #[test]
+    fn esiti_dopo_un_azione() {
+        let ms = Duration::from_millis;
+        // Niente di nuovo: nessun_cambiamento a 1 s.
+        assert_eq!(
+            attendi(|_| mini(1, 0)),
+            (Esito::NessunCambiamento, None, ms(1000))
+        );
+        // Fotogrammi nuovi ma uguali (cursore): nessun_cambiamento.
+        assert_eq!(attendi(|t| mini(t, 1)).0, Esito::NessunCambiamento);
+        // Cambia a 120 ms e si ferma: quiete 300 ms dopo l'ultimo movimento.
+        assert_eq!(
+            attendi(|t| if t < 120 { mini(1, 0) } else { mini(2, 5) }),
+            (Esito::Quiete, Some(ms(120)), ms(440))
+        );
+        // Un'animazione di 600 ms: quiete dopo l'ultimo fotogramma diverso.
+        let animazione = |t: u64| {
+            if t < 600 {
+                mini(t / 40, (t / 40 % 2 * 5) as usize)
+            } else {
+                mini(100, 5)
+            }
+        };
+        assert_eq!(attendi(animazione).0, Esito::Quiete);
+        // Sempre in movimento: tetto a 3,5 s.
+        assert_eq!(
+            attendi(|t| mini(t, (t / 40 % 2 * 5) as usize)),
+            (Esito::Tetto, Some(ms(40)), ms(3520))
+        );
+        // Il cambiamento dopo 1 s non conta.
+        assert_eq!(
+            attendi(|t| if t < 1200 { mini(1, 0) } else { mini(2, 5) }).0,
+            Esito::NessunCambiamento
+        );
+        // Senza riferimento (nessun fotogramma prima) il primo che arriva e' un cambiamento.
+        let mut a = Attesa::nuova(Duration::ZERO, None);
+        assert_eq!(a.passo(ms(40), Some(mini(1, 0))), None);
+        assert_eq!(a.passo(ms(400), None), Some(Esito::Quiete));
+    }
+
+    #[test]
+    fn pausa_quando_una_persona_muove_il_mouse() {
+        let occhi = Occhi::default();
+        let t0 = Instant::now();
+        // Lo snapshot iniziale non conta, anche senza input.
+        occhi.cursore(t0);
+        assert!(!occhi.vista().pausa);
+        // Subito dopo il nostro input: e' il nostro movimento.
+        occhi.input(t0);
+        occhi.cursore(t0 + ESCLUSIONE_PC);
+        assert!(!occhi.vista().pausa);
+        occhi.cursore(t0 + ESCLUSIONE_PC + MARGINE_PAUSA + Duration::from_millis(1));
+        assert!(occhi.vista().pausa);
+        assert!(persona_al_mouse(None, t0));
+    }
+
+    #[test]
+    fn la_miniatura_anche_fra_due_campioni() {
+        let occhi = Occhi::default();
+        occhi.arrivato(0, &immagine(64, 64, 1));
+        let mut img = immagine(64, 64, 1);
+        bianco(&mut img, 0, 0, 64);
+        // Il secondo arriva prima di `OGNI_MINIATURA`: il thread del video non la calcola.
+        occhi.arrivato(0, &img);
+        assert_eq!(occhi.vista().miniatura.as_ref().unwrap().numero, 1);
+        assert_eq!(occhi.miniatura().unwrap().numero, 2);
     }
 }

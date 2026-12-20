@@ -267,7 +267,12 @@ fn messaggio_dati(dati: &[u8]) -> Message {
 impl InvokeUiSession for Gestore {
     fn set_cursor_data(&self, _: CursorData) {}
     fn set_cursor_id(&self, _: String) {}
-    fn set_cursor_position(&self, _: CursorPosition) {}
+    fn set_cursor_position(&self, _: CursorPosition) {
+        // Con schermo: dopo lo snapshot, una persona al mouse mette in pausa.
+        if let Some(occhi) = &self.schermo {
+            occhi.cursore(std::time::Instant::now());
+        }
+    }
     fn set_display(&self, _: i32, _: i32, _: i32, _: i32, _: bool, _: f64) {}
     fn switch_display(&self, _: &SwitchDisplay) {}
     fn set_peer_info(&self, pi: &PeerInfo) {

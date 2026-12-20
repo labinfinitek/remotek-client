@@ -3,8 +3,16 @@
 //! risposta, sempre con `"ok"`.
 
 use super::super::terminale::{con_sessione, Evento};
-use super::{misure_ridotte, rettangolo_al_vero, scala, Occhi};
-use crate::client::{Data, Interface};
+use super::{
+    al_vero, misure_ridotte, rettangolo_al_vero, scala, zona_cambiata, Attesa, Fotogramma, Occhi,
+    OGNI_MINIATURA,
+};
+use crate::client::{Data, Interface, KEY_MAP};
+use crate::common::input::{
+    MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MOVE, MOUSE_TYPE_UP,
+    MOUSE_TYPE_WHEEL,
+};
+use crate::ui_session_interface::Session;
 use hbb_common::{
     config::{keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING, LocalConfig},
     libc, tokio,
@@ -28,6 +36,11 @@ pub(in crate::remotek::cli) const MASSIMO_RIGA: usize = 64 * 1024;
 pub(in crate::remotek::cli) const USCITA_CADUTA: i32 = 3;
 /// Il file JSON lines del registro, nella cartella `--registro`.
 const RIGHE_DEL_REGISTRO: &str = "registro.jsonl";
+/// Le mosse intermedie di un trascinamento, e la pausa fra l'una e l'altra.
+const PASSI_TRASCINA: i32 = 10;
+const PAUSA_TRASCINA: Duration = Duration::from_millis(15);
+/// I passi di rotella di un'azione, al massimo.
+const MASSIMO_PASSI_ROTELLA: u32 = 50;
 
 /// L'ID e' in una riga dell'elenco (righe vuote e `#` ignorate).
 pub(in crate::remotek::cli) fn ammesso(elenco: &str, id: &str) -> bool {
@@ -77,6 +90,8 @@ pub(in crate::remotek::cli) fn crea_socket(percorso: &Path) -> Result<UnixListen
     unsafe { libc::umask(prima) };
     let ascolto = ascolto.map_err(|e| format!("socket {nome}: {e}"))?;
     if let Err(e) = fs::set_permissions(percorso, fs::Permissions::from_mode(0o600)) {
+        // Si esce comunque con l'errore di `set_permissions`: se anche
+        // questo fallisce, il percorso esistente fa rifiutare il prossimo avvio.
         fs::remove_file(percorso).ok();
         return Err(format!("socket {nome}: {e}"));
     }
@@ -221,6 +236,11 @@ pub(in crate::remotek::cli) enum Richiesta {
         w: f64,
         h: f64,
     },
+    Agisci {
+        fotogramma: u64,
+        azioni: Vec<Azione>,
+    },
+    Riprendi,
     Chiudi,
 }
 
@@ -230,9 +250,147 @@ impl Richiesta {
             Richiesta::Stato => "stato",
             Richiesta::Osserva => "osserva",
             Richiesta::Zoom { .. } => "zoom",
+            Richiesta::Agisci { .. } => "agisci",
+            Richiesta::Riprendi => "riprendi",
             Richiesta::Chiudi => "chiudi",
         }
     }
+
+    fn fotogramma(&self) -> Option<u64> {
+        match self {
+            Richiesta::Zoom { fotogramma, .. } | Richiesta::Agisci { fotogramma, .. } => {
+                Some(*fotogramma)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Un'azione di `agisci`; coordinate nell'immagine ridotta del fotogramma.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(tag = "tipo", rename_all = "lowercase")]
+pub(in crate::remotek::cli) enum Azione {
+    Clic {
+        x: f64,
+        y: f64,
+    },
+    Doppio {
+        x: f64,
+        y: f64,
+    },
+    Destro {
+        x: f64,
+        y: f64,
+    },
+    Trascina {
+        da: [f64; 2],
+        a: [f64; 2],
+    },
+    Scrivi {
+        testo: String,
+    },
+    Tasto {
+        nome: String,
+        #[serde(default)]
+        modificatori: Vec<String>,
+    },
+    Rotella {
+        x: f64,
+        y: f64,
+        verso: Verso,
+        passi: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(in crate::remotek::cli) enum Verso {
+    Su,
+    Giu,
+}
+
+impl Azione {
+    fn nome(&self) -> &'static str {
+        match self {
+            Azione::Clic { .. } => "clic",
+            Azione::Doppio { .. } => "doppio",
+            Azione::Destro { .. } => "destro",
+            Azione::Trascina { .. } => "trascina",
+            Azione::Scrivi { .. } => "scrivi",
+            Azione::Tasto { .. } => "tasto",
+            Azione::Rotella { .. } => "rotella",
+        }
+    }
+
+    /// I punti (immagine ridotta) dell'azione: il primo e' quello della zona.
+    fn punti(&self) -> Vec<(f64, f64)> {
+        match self {
+            Azione::Clic { x, y }
+            | Azione::Doppio { x, y }
+            | Azione::Destro { x, y }
+            | Azione::Rotella { x, y, .. } => vec![(*x, *y)],
+            Azione::Trascina { da, a } => vec![(da[0], da[1]), (a[0], a[1])],
+            Azione::Scrivi { .. } | Azione::Tasto { .. } => Vec::new(),
+        }
+    }
+}
+
+/// alt, ctrl, shift, command, nell'ordine di `Session::input_key`.
+pub(in crate::remotek::cli) type Modificatori = [bool; 4];
+
+fn modificatori(nomi: &[String]) -> Result<Modificatori, Errore> {
+    let mut m = [false; 4];
+    for nome in nomi {
+        let i = ["alt", "ctrl", "shift", "command"]
+            .iter()
+            .position(|n| n == nome)
+            .ok_or_else(|| errore("tasto_sconosciuto", format!("modificatore {nome}")))?;
+        m[i] = true;
+    }
+    Ok(m)
+}
+
+/// L'input verso il PC: la `Session` vera, una finta nei test.
+pub(in crate::remotek::cli) trait Mani: Send {
+    fn mouse(&self, mask: i32, x: i32, y: i32);
+    fn tasto(&self, nome: &str, m: Modificatori);
+    fn testo(&self, testo: &str);
+}
+
+impl Mani for Session<super::super::terminale::Gestore> {
+    fn mouse(&self, mask: i32, x: i32, y: i32) {
+        self.send_mouse(mask, x, y, false, false, false, false);
+    }
+    fn tasto(&self, nome: &str, [alt, ctrl, shift, command]: Modificatori) {
+        self.input_key(nome, false, true, alt, ctrl, shift, command);
+    }
+    fn testo(&self, testo: &str) {
+        self.input_string(testo);
+    }
+}
+
+/// Il tempo delle attese: vero, finto nei test.
+pub(in crate::remotek::cli) trait Orologio: Send {
+    fn ora(&self) -> Duration;
+    fn dormi(&self, d: Duration);
+}
+
+struct OrologioVero(Instant);
+
+impl Orologio for OrologioVero {
+    fn ora(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn dormi(&self, d: Duration) {
+        // Il thread del pilota, fuori da Tokio.
+        std::thread::sleep(d);
+    }
+}
+
+/// Un'azione pronta: i punti in pixel veri del fotogramma e sul PC.
+struct Pronta {
+    zona: Option<(usize, usize)>,
+    pc: Vec<(i32, i32)>,
 }
 
 /// Un errore per il pilota: un codice breve e un testo.
@@ -240,12 +398,22 @@ impl Richiesta {
 pub(in crate::remotek::cli) struct Errore {
     pub(in crate::remotek::cli) codice: &'static str,
     testo: String,
+    /// Campi in piu' della risposta (con agisci: indice ed esiti).
+    dati: Value,
 }
 
 fn errore(codice: &'static str, testo: impl Into<String>) -> Errore {
     Errore {
         codice,
         testo: testo.into(),
+        dati: Value::Null,
+    }
+}
+
+impl Errore {
+    fn con(mut self, dati: Value) -> Self {
+        self.dati = dati;
+        self
     }
 }
 
@@ -254,6 +422,8 @@ pub(in crate::remotek::cli) struct Pilota {
     pub(in crate::remotek::cli) occhi: Arc<Occhi>,
     pub(in crate::remotek::cli) registro: Registro,
     pub(in crate::remotek::cli) fine: Sender<Evento>,
+    pub(in crate::remotek::cli) mani: Box<dyn Mani>,
+    pub(in crate::remotek::cli) orologio: Box<dyn Orologio>,
 }
 
 impl Pilota {
@@ -276,11 +446,14 @@ impl Pilota {
         let (comando, numero, esito) = match richiesta {
             Ok(r) => {
                 let nome = r.nome();
+                let chiesto = r.fotogramma().map(Value::from);
                 let esito = self.esegui(r);
-                let numero = esito
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v.get("fotogramma").cloned());
+                let numero = chiesto.or_else(|| {
+                    esito
+                        .as_ref()
+                        .ok()
+                        .and_then(|v| v.get("fotogramma").cloned())
+                });
                 (Some(nome), numero, esito)
             }
             Err(e) => (None, None, Err(e)),
@@ -300,7 +473,13 @@ impl Pilota {
                 v["ok"] = true.into();
                 v
             }
-            Err(e) => json!({"ok": false, "errore": {"codice": e.codice, "testo": e.testo}}),
+            Err(e) => {
+                let mut v = json!({"ok": false, "errore": {"codice": e.codice, "testo": e.testo}});
+                if let (Some(v), Value::Object(dati)) = (v.as_object_mut(), e.dati) {
+                    v.extend(dati);
+                }
+                v
+            }
         };
         (risposta, chiudi)
     }
@@ -320,7 +499,7 @@ impl Pilota {
                     "connessione": v.diretta.map(|d| if d { "diretta" } else { "relay" }),
                     "monitor": monitor,
                     "ultimo_fotogramma": v.numero,
-                    "pausa": false,
+                    "pausa": v.pausa,
                 }))
             }
             Richiesta::Osserva => {
@@ -375,8 +554,208 @@ impl Pilota {
                     "altezza": r.h,
                 }))
             }
+            Richiesta::Agisci { fotogramma, azioni } => self.agisci(fotogramma, &azioni),
+            Richiesta::Riprendi => {
+                self.occhi.vista().pausa = false;
+                Ok(json!({}))
+            }
             Richiesta::Chiudi => Ok(json!({})),
         }
+    }
+
+    /// Un punto dell'immagine ridotta di `f` in pixel veri e sul PC (col
+    /// monitor del fotogramma: origine e misure del PC).
+    fn al_pc(&self, f: &Fotogramma, (x, y): (f64, f64)) -> Option<((usize, usize), (i32, i32))> {
+        let (vw, vh) = (f.w as u32, f.h as u32);
+        let (rw, rh) = misure_ridotte(vw, vh);
+        let (px, py) = (al_vero(x, rw, vw)?, al_vero(y, rh, vh)?);
+        let v = self.occhi.vista();
+        let pc = match v.monitor.get(f.monitor) {
+            Some(m) if m.w > 0 && m.h > 0 => (
+                m.x + (i64::from(px) * i64::from(m.w) / i64::from(vw)) as i32,
+                m.y + (i64::from(py) * i64::from(m.h) / i64::from(vh)) as i32,
+            ),
+            _ => (px as i32, py as i32),
+        };
+        Some(((px as usize, py as usize), pc))
+    }
+
+    /// Controlla tutte le azioni prima di farne una.
+    fn prepara(&self, f: &Fotogramma, azione: &Azione) -> Result<Pronta, Errore> {
+        match azione {
+            Azione::Tasto {
+                nome,
+                modificatori: m,
+            } => {
+                modificatori(m)?;
+                if nome.chars().count() != 1 && !KEY_MAP.contains_key(nome.as_str()) {
+                    return Err(errore("tasto_sconosciuto", format!("tasto {nome}")));
+                }
+            }
+            Azione::Rotella { passi, .. } if !(1..=MASSIMO_PASSI_ROTELLA).contains(passi) => {
+                return Err(errore(
+                    "azione_non_valida",
+                    format!("passi da 1 a {MASSIMO_PASSI_ROTELLA}"),
+                ))
+            }
+            _ => {}
+        }
+        let mut pronta = Pronta {
+            zona: None,
+            pc: Vec::new(),
+        };
+        for punto in azione.punti() {
+            let (vero, pc) = self
+                .al_pc(f, punto)
+                .ok_or_else(|| errore("fuori_immagine", "punto fuori dall'immagine"))?;
+            pronta.zona.get_or_insert(vero);
+            pronta.pc.push(pc);
+        }
+        Ok(pronta)
+    }
+
+    fn mouse(&self, mask: i32, (x, y): (i32, i32)) {
+        self.occhi.input(Instant::now());
+        self.mani.mouse(mask, x, y);
+    }
+
+    fn fai(&self, azione: &Azione, pc: &[(i32, i32)]) {
+        let tasto = |b: i32, n: usize| {
+            self.mouse(MOUSE_TYPE_MOVE, pc[0]);
+            for _ in 0..n {
+                self.mouse(MOUSE_TYPE_DOWN | b << 3, pc[0]);
+                self.mouse(MOUSE_TYPE_UP | b << 3, pc[0]);
+            }
+        };
+        match azione {
+            Azione::Clic { .. } => tasto(MOUSE_BUTTON_LEFT, 1),
+            Azione::Doppio { .. } => tasto(MOUSE_BUTTON_LEFT, 2),
+            Azione::Destro { .. } => tasto(MOUSE_BUTTON_RIGHT, 1),
+            Azione::Trascina { .. } => {
+                let ((x0, y0), (x1, y1)) = (pc[0], pc[1]);
+                self.mouse(MOUSE_TYPE_MOVE, pc[0]);
+                self.mouse(MOUSE_TYPE_DOWN | MOUSE_BUTTON_LEFT << 3, pc[0]);
+                for k in 1..=PASSI_TRASCINA {
+                    self.orologio.dormi(PAUSA_TRASCINA);
+                    let punto = (
+                        x0 + (x1 - x0) * k / PASSI_TRASCINA,
+                        y0 + (y1 - y0) * k / PASSI_TRASCINA,
+                    );
+                    self.mouse(MOUSE_TYPE_MOVE, punto);
+                }
+                self.mouse(MOUSE_TYPE_UP | MOUSE_BUTTON_LEFT << 3, pc[1]);
+            }
+            Azione::Rotella { verso, passi, .. } => {
+                self.mouse(MOUSE_TYPE_MOVE, pc[0]);
+                // Come il client Flutter: un passo verso il basso e' -1.
+                let dy = if *verso == Verso::Su { 1 } else { -1 };
+                for _ in 0..*passi {
+                    self.mouse(MOUSE_TYPE_WHEEL, (0, dy));
+                }
+            }
+            Azione::Scrivi { testo } => {
+                self.occhi.input(Instant::now());
+                self.mani.testo(testo);
+            }
+            Azione::Tasto {
+                nome,
+                modificatori: m,
+            } => {
+                self.occhi.input(Instant::now());
+                // Gia' controllati in `prepara`.
+                self.mani.tasto(nome, modificatori(m).unwrap_or_default());
+            }
+        }
+    }
+
+    /// Le azioni in ordine; si ferma prima di un'azione col mouse se la zona
+    /// e' cambiata dal fotogramma `numero` o se una persona ha preso il mouse.
+    fn agisci(&mut self, numero: u64, azioni: &[Azione]) -> Result<Value, Errore> {
+        if self.occhi.vista().pausa {
+            return Err(errore(
+                "pausa_persona",
+                "una persona ha mosso il mouse del PC: manda riprendi",
+            ));
+        }
+        let f = self.occhi.tenuto(numero).ok_or_else(|| {
+            errore(
+                "fotogramma_vecchio",
+                format!("fotogramma {numero} non piu' tenuto"),
+            )
+        })?;
+        let mut pronte = Vec::with_capacity(azioni.len());
+        for (i, azione) in azioni.iter().enumerate() {
+            pronte.push(
+                self.prepara(&f, azione)
+                    .map_err(|e| e.con(json!({"indice": i})))?,
+            );
+        }
+        let mut esiti = Vec::new();
+        for (i, (azione, pronta)) in azioni.iter().zip(&pronte).enumerate() {
+            let ferma = |codice, testo: &str, esiti: &Vec<Value>, ultimo: u64| {
+                errore(codice, testo).con(json!({
+                    "indice": i,
+                    "esiti": esiti,
+                    "fotogramma": numero,
+                    "ultimo_fotogramma": ultimo,
+                }))
+            };
+            let (pausa, ultimo) = {
+                let v = self.occhi.vista();
+                (v.pausa, v.ultimo.clone())
+            };
+            let n = ultimo.as_ref().map_or(0, |u| u.numero);
+            if pausa {
+                return Err(ferma(
+                    "pausa_persona",
+                    "una persona ha mosso il mouse del PC: manda riprendi",
+                    &esiti,
+                    n,
+                ));
+            }
+            if let (Some((x, y)), Some(u)) = (pronta.zona, &ultimo) {
+                if zona_cambiata(&f, u, x, y) {
+                    return Err(ferma(
+                        "zona_cambiata",
+                        "lo schermo attorno al punto e' cambiato: osserva di nuovo",
+                        &esiti,
+                        n,
+                    ));
+                }
+            }
+            let mut attesa = Attesa::nuova(self.orologio.ora(), self.occhi.miniatura());
+            self.fai(azione, &pronta.pc);
+            let esito = loop {
+                self.orologio.dormi(OGNI_MINIATURA);
+                if let Some(e) = attesa.passo(self.orologio.ora(), self.occhi.miniatura()) {
+                    break e;
+                }
+            };
+            let mut riga = json!({
+                "azione": azione.nome(),
+                "indice": i,
+                "fotogramma": numero,
+                "esito": esito.nome(),
+            });
+            // Il testo puo' essere una password: solo la lunghezza (ADR-0039).
+            if let Azione::Scrivi { testo } = azione {
+                riga["lunghezza"] = testo.chars().count().into();
+            }
+            self.registro
+                .scrivi(riga)
+                .map_err(|e| ferma("registro", &e, &esiti, n))?;
+            esiti.push(json!({
+                "indice": i,
+                "tipo": azione.nome(),
+                "esito": esito.nome(),
+                "cambiato_ms": attesa.cambiato_dopo().map(|d| d.as_millis() as u64),
+            }));
+        }
+        Ok(json!({
+            "fotogramma": numero,
+            "esiti": esiti,
+            "ultimo_fotogramma": self.occhi.vista().numero,
+        }))
     }
 }
 
@@ -430,8 +809,33 @@ fn servi(flusso: UnixStream, pilota: &mut Pilota) {
     }
 }
 
-/// SIGINT e SIGTERM chiudono come `chiudi`.
-fn ai_segnali(fine: Sender<Evento>) {
+/// Dove mandare la fine della sessione: vuoto finche' la sessione non c'e'.
+type Fine = Arc<Mutex<Option<Sender<Evento>>>>;
+
+/// Dopo SIGINT o SIGTERM: con la sessione, la fine come `chiudi` (`true`);
+/// prima (login all'API, collegamento) toglie il socket e restituisce
+/// `false`, e il chiamante esce.
+fn dopo_il_segnale(fine: &Fine, socket: &Path) -> bool {
+    let tx = fine
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    match tx {
+        // Fallisce solo se il CLI sta gia' uscendo.
+        Some(tx) => {
+            drop(tx.send(Evento::FineInput));
+            true
+        }
+        None => {
+            drop(SocketDaTogliere(socket.to_owned()));
+            false
+        }
+    }
+}
+
+/// SIGINT e SIGTERM chiudono come `chiudi`, anche prima della sessione:
+/// gestiti da subito dopo la creazione del socket.
+fn ai_segnali(fine: Fine, socket: PathBuf) {
     std::thread::spawn(move || {
         let esito = super::super::nel_runtime(async {
             let mut termina =
@@ -443,8 +847,8 @@ fn ai_segnali(fine: Sender<Evento>) {
             }
         });
         match esito {
-            // Fallisce solo se il CLI sta gia' uscendo.
-            Ok(()) => drop(fine.send(Evento::FineInput)),
+            Ok(()) if !dopo_il_segnale(&fine, &socket) => std::process::exit(0),
+            Ok(()) => {}
             Err(e) => eprintln!("remotek-cli: {e}"),
         }
     });
@@ -537,6 +941,8 @@ pub(in crate::remotek::cli) fn schermo(
         Err(e) => return uso(e),
     };
     let _togli = SocketDaTogliere(socket.to_owned());
+    let segnale: Fine = Arc::default();
+    ai_segnali(segnale.clone(), socket.to_owned());
     let occhi = Arc::new(Occhi::default());
     let esito = verifica().and_then(|()| {
         con_sessione(
@@ -551,9 +957,13 @@ pub(in crate::remotek::cli) fn schermo(
                     occhi: occhi.clone(),
                     registro,
                     fine: fine.clone(),
+                    mani: Box::new(session.clone()),
+                    orologio: Box::new(OrologioVero(Instant::now())),
                 };
                 ascolta(ascolto, Arc::new(Mutex::new(pilota)));
-                ai_segnali(fine);
+                *segnale
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fine);
                 attendi(&occhi, eventi, Duration::from_secs(attesa), || {
                     session.send(Data::RejectInsecureConnection)
                 })
@@ -657,15 +1067,48 @@ mod tests {
         assert_eq!(leggi_riga(&mut r, 10).unwrap(), None);
     }
 
-    pub(in crate::remotek::cli) fn pilota(nome: &str) -> (Pilota, Receiver<Evento>, PathBuf) {
+    /// Le mani finte scrivono cosa manderebbero al PC.
+    #[derive(Clone, Default)]
+    pub(in crate::remotek::cli) struct ManiFinte(Arc<Mutex<Vec<String>>>);
+
+    impl Mani for ManiFinte {
+        fn mouse(&self, mask: i32, x: i32, y: i32) {
+            self.0.lock().unwrap().push(format!("mouse {mask} {x} {y}"));
+        }
+        fn tasto(&self, nome: &str, m: Modificatori) {
+            self.0.lock().unwrap().push(format!("tasto {nome} {m:?}"));
+        }
+        fn testo(&self, testo: &str) {
+            self.0.lock().unwrap().push(format!("testo {testo}"));
+        }
+    }
+
+    /// Un orologio che avanza solo quando si dorme.
+    struct OrologioFinto(Mutex<Duration>);
+
+    impl Orologio for OrologioFinto {
+        fn ora(&self) -> Duration {
+            *self.0.lock().unwrap()
+        }
+        fn dormi(&self, d: Duration) {
+            *self.0.lock().unwrap() += d;
+        }
+    }
+
+    pub(in crate::remotek::cli) fn pilota(
+        nome: &str,
+    ) -> (Pilota, Receiver<Evento>, PathBuf, ManiFinte) {
         let c = cartella(nome);
         let (fine, eventi) = std::sync::mpsc::channel();
+        let mani = ManiFinte::default();
         let pilota = Pilota {
             occhi: Arc::new(Occhi::default()),
             registro: Registro::apri(&c).unwrap(),
             fine,
+            mani: Box::new(mani.clone()),
+            orologio: Box::new(OrologioFinto(Mutex::new(Duration::ZERO))),
         };
-        (pilota, eventi, c)
+        (pilota, eventi, c, mani)
     }
 
     pub(in crate::remotek::cli) fn chiedi(p: &mut Pilota, riga: &str) -> Value {
@@ -674,7 +1117,7 @@ mod tests {
 
     #[test]
     fn dal_socket_errori_senza_perdere_il_pilota() {
-        let (mut p, eventi, c) = pilota("socket-righe");
+        let (mut p, eventi, c, _) = pilota("socket-righe");
         let (mut noi, loro) = UnixStream::pair().unwrap();
         let servito = std::thread::spawn(move || servi(loro, &mut p));
         let lunga = format!(
@@ -720,7 +1163,7 @@ mod tests {
 
     #[test]
     fn osserva_e_zoom() {
-        let (mut p, _eventi, c) = pilota("osserva");
+        let (mut p, _eventi, c, _) = pilota("osserva");
         let r = chiedi(&mut p, r#"{"cmd":"osserva"}"#);
         assert_eq!(r["errore"]["codice"], "nessun_fotogramma");
         p.occhi.arrivato(0, &immagine(1920, 1080, 64));
@@ -827,5 +1270,158 @@ mod tests {
         assert!(attendi(&occhi, &rx, Duration::from_millis(10), || {})
             .unwrap_err()
             .contains("entro"));
+    }
+
+    /// Un fotogramma 1920x1080 sul secondo monitor (x 1920), consegnato.
+    fn con_fotogramma(nome: &str) -> (Pilota, PathBuf, ManiFinte) {
+        let (p, _, c, mani) = pilota(nome);
+        p.occhi.monitor(&[
+            DisplayInfo {
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            },
+            DisplayInfo {
+                x: 1920,
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            },
+        ]);
+        p.occhi.arrivato(1, &immagine(1920, 1080, 1));
+        assert_eq!(p.occhi.consegna().unwrap().numero, 1);
+        (p, c, mani)
+    }
+
+    use super::super::tests::bianco;
+    use hbb_common::message_proto::DisplayInfo;
+
+    #[test]
+    fn agisci_riporta_le_coordinate_e_registra() {
+        let (mut p, c, mani) = con_fotogramma("agisci");
+        let r = chiedi(
+            &mut p,
+            r#"{"cmd":"agisci","fotogramma":1,"azioni":[
+            {"tipo":"clic","x":640,"y":360},
+            {"tipo":"scrivi","testo":"Segreta!123"},
+            {"tipo":"tasto","nome":"VK_C","modificatori":["ctrl"]},
+            {"tipo":"rotella","x":0,"y":719,"verso":"giu","passi":2}]}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let esiti: Vec<&str> = r["esiti"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["esito"].as_str().unwrap())
+            .collect();
+        assert_eq!(esiti, ["nessun_cambiamento"; 4]);
+        // (640, 360) ridotto e' il pixel vero (960, 540), sul PC 1920 + 960.
+        let sinistro = MOUSE_BUTTON_LEFT << 3;
+        assert_eq!(
+            *mani.0.lock().unwrap(),
+            [
+                format!("mouse {MOUSE_TYPE_MOVE} 2880 540"),
+                format!("mouse {} 2880 540", MOUSE_TYPE_DOWN | sinistro),
+                format!("mouse {} 2880 540", MOUSE_TYPE_UP | sinistro),
+                "testo Segreta!123".to_owned(),
+                "tasto VK_C [false, true, false, false]".to_owned(),
+                format!("mouse {MOUSE_TYPE_MOVE} 1920 1079"),
+                format!("mouse {MOUSE_TYPE_WHEEL} 0 -1"),
+                format!("mouse {MOUSE_TYPE_WHEEL} 0 -1"),
+            ]
+        );
+        let righe = fs::read_to_string(c.join(RIGHE_DEL_REGISTRO)).unwrap();
+        assert!(!righe.contains("Segreta"), "{righe}");
+        let righe: Vec<Value> = righe
+            .lines()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect();
+        assert_eq!(righe.len(), 5);
+        assert_eq!(
+            (&righe[1]["azione"], &righe[1]["lunghezza"]),
+            (&json!("scrivi"), &json!(11))
+        );
+        assert_eq!(
+            (
+                &righe[4]["comando"],
+                &righe[4]["fotogramma"],
+                &righe[4]["esito"]
+            ),
+            (&json!("agisci"), &json!(1), &json!("ok"))
+        );
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn agisci_controlla_prima_e_si_ferma_se_la_zona_cambia() {
+        let (mut p, c, mani) = con_fotogramma("agisci-zona");
+        let r = chiedi(
+            &mut p,
+            r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":1,"y":1},{"tipo":"clic","x":1280,"y":1}]}"#,
+        );
+        assert_eq!(
+            (&r["errore"]["codice"], &r["indice"]),
+            (&json!("fuori_immagine"), &json!(1))
+        );
+        let r = chiedi(
+            &mut p,
+            r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"tasto","nome":"VK_NIENTE"}]}"#,
+        );
+        assert_eq!(r["errore"]["codice"], "tasto_sconosciuto");
+        let r = chiedi(&mut p, r#"{"cmd":"agisci","fotogramma":9,"azioni":[]}"#);
+        assert_eq!(r["errore"]["codice"], "fotogramma_vecchio");
+        assert!(mani.0.lock().unwrap().is_empty());
+        // Si apre una finestra attorno al secondo punto: la prima azione si fa, la seconda no.
+        let mut img = immagine(1920, 1080, 1);
+        bianco(&mut img, 1400, 700, 100);
+        p.occhi.arrivato(1, &img);
+        let r = chiedi(
+            &mut p,
+            r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":10,"y":10},{"tipo":"doppio","x":966,"y":500},{"tipo":"clic","x":10,"y":10}]}"#,
+        );
+        assert_eq!(
+            (&r["errore"]["codice"], &r["indice"]),
+            (&json!("zona_cambiata"), &json!(1)),
+            "{r}"
+        );
+        assert_eq!(r["esiti"].as_array().unwrap().len(), 1);
+        assert_eq!(r["ultimo_fotogramma"], 2);
+        assert_eq!(mani.0.lock().unwrap().len(), 3);
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn pausa_persona_e_riprendi() {
+        let (mut p, c, mani) = con_fotogramma("agisci-pausa");
+        let t0 = Instant::now();
+        p.occhi.cursore(t0);
+        p.occhi.cursore(t0 + Duration::from_secs(1));
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"stato"}"#)["pausa"], true);
+        let agisci = r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":1,"y":1}]}"#;
+        assert_eq!(chiedi(&mut p, agisci)["errore"]["codice"], "pausa_persona");
+        assert!(mani.0.lock().unwrap().is_empty());
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"riprendi"}"#)["ok"], true);
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"stato"}"#)["pausa"], false);
+        assert_eq!(chiedi(&mut p, agisci)["ok"], true);
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn un_segnale_prima_della_sessione_toglie_il_socket() {
+        let c = cartella("segnale");
+        let p = c.join("s.sock");
+        let _ascolto = crea_socket(&p).unwrap();
+        let fine: Fine = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Con la sessione: la fine va al ciclo, il socket lo toglie l'uscita.
+        *fine.lock().unwrap() = Some(tx);
+        assert!(dopo_il_segnale(&fine, &p));
+        assert!(matches!(rx.try_recv(), Ok(Evento::FineInput)));
+        assert!(p.symlink_metadata().is_ok());
+        // Prima della sessione (login all'API): il socket si toglie subito.
+        *fine.lock().unwrap() = None;
+        assert!(!dopo_il_segnale(&fine, &p));
+        assert!(p.symlink_metadata().is_err());
+        fs::remove_dir_all(&c).unwrap();
     }
 }

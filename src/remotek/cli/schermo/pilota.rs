@@ -1166,7 +1166,8 @@ mod tests {
         let (mut p, _eventi, c, _) = pilota("osserva");
         let r = chiedi(&mut p, r#"{"cmd":"osserva"}"#);
         assert_eq!(r["errore"]["codice"], "nessun_fotogramma");
-        p.occhi.arrivato(0, &immagine(1920, 1080, 64));
+        p.occhi
+            .arrivato(0, &immagine(1920, 1080, 64), Instant::now());
         let r = chiedi(&mut p, r#"{"cmd":"osserva"}"#);
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(
@@ -1288,7 +1289,8 @@ mod tests {
                 ..Default::default()
             },
         ]);
-        p.occhi.arrivato(1, &immagine(1920, 1080, 1));
+        p.occhi
+            .arrivato(1, &immagine(1920, 1080, 1), Instant::now());
         assert_eq!(p.occhi.consegna().unwrap().numero, 1);
         (p, c, mani)
     }
@@ -1374,7 +1376,7 @@ mod tests {
         // Si apre una finestra attorno al secondo punto: la prima azione si fa, la seconda no.
         let mut img = immagine(1920, 1080, 1);
         bianco(&mut img, 1400, 700, 100);
-        p.occhi.arrivato(1, &img);
+        p.occhi.arrivato(1, &img, Instant::now());
         let r = chiedi(
             &mut p,
             r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":10,"y":10},{"tipo":"doppio","x":966,"y":500},{"tipo":"clic","x":10,"y":10}]}"#,

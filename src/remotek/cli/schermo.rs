@@ -449,28 +449,43 @@ impl Occhi {
     }
 
     /// Dal thread del video (`on_rgba`): solo la copia, poi torna.
-    pub(super) fn arrivato(&self, monitor: usize, img: &scrap::ImageRgb) {
-        let mut v = self.vista();
-        let numero = v.numero + 1;
-        // La memoria dell'ultimo si riusa se il pilota non lo tiene.
-        let copiato = match v.ultimo.as_mut().and_then(Arc::get_mut) {
-            Some(f) => f.copia(numero, monitor, img),
-            None => match Fotogramma::da_immagine(numero, monitor, img) {
-                Some(f) => {
-                    v.ultimo = Some(Arc::new(f));
-                    true
-                }
-                None => false,
-            },
-        };
-        if copiato {
+    pub(super) fn arrivato(&self, monitor: usize, img: &scrap::ImageRgb, ora: Instant) {
+        let campione = {
+            let mut v = self.vista();
+            let numero = v.numero + 1;
+            // La memoria dell'ultimo si riusa se il pilota non lo tiene.
+            let copiato = match v.ultimo.as_mut().and_then(Arc::get_mut) {
+                Some(f) => f.copia(numero, monitor, img),
+                None => match Fotogramma::da_immagine(numero, monitor, img) {
+                    Some(f) => {
+                        v.ultimo = Some(Arc::new(f));
+                        true
+                    }
+                    None => false,
+                },
+            };
+            if !copiato {
+                return;
+            }
             v.numero = numero;
-            let ora = Instant::now();
             if v.calcolata
-                .map_or(true, |t| ora.duration_since(t) >= OGNI_MINIATURA)
+                .map_or(false, |t| ora.saturating_duration_since(t) < OGNI_MINIATURA)
             {
-                v.miniatura = v.ultimo.as_ref().map(|f| Arc::new(f.miniatura()));
-                v.calcolata = Some(ora);
+                return;
+            }
+            v.calcolata = Some(ora);
+            v.ultimo.clone()
+        };
+        // La miniatura fuori dal lock della vista; si tiene se nel frattempo
+        // non e' arrivata quella di un fotogramma piu' nuovo.
+        if let Some(f) = campione {
+            let m = Arc::new(f.miniatura());
+            let mut v = self.vista();
+            if v.miniatura
+                .as_ref()
+                .map_or(true, |vecchia| vecchia.numero < m.numero)
+            {
+                v.miniatura = Some(m);
             }
         }
     }
@@ -658,15 +673,15 @@ pub(super) mod tests {
         let occhi = Occhi::default();
         assert!(occhi.consegna().is_none());
         let img = immagine(8, 8, 1);
-        occhi.arrivato(0, &img);
+        occhi.arrivato(0, &img, Instant::now());
         let primo = occhi.consegna().unwrap();
         assert_eq!(primo.numero, 1);
         // Il fotogramma tenuto non si sovrascrive col successivo.
-        occhi.arrivato(0, &immagine(8, 8, 1));
+        occhi.arrivato(0, &immagine(8, 8, 1), Instant::now());
         assert_eq!(occhi.vista().numero, 2);
         assert_eq!(occhi.tenuto(1).unwrap().numero, 1);
         for _ in 0..TENUTI {
-            occhi.arrivato(0, &img);
+            occhi.arrivato(0, &img, Instant::now());
             occhi.consegna().unwrap();
         }
         assert!(occhi.tenuto(1).is_none());
@@ -814,11 +829,12 @@ pub(super) mod tests {
     #[test]
     fn la_miniatura_anche_fra_due_campioni() {
         let occhi = Occhi::default();
-        occhi.arrivato(0, &immagine(64, 64, 1));
+        let t0 = Instant::now();
+        occhi.arrivato(0, &immagine(64, 64, 1), t0);
         let mut img = immagine(64, 64, 1);
         bianco(&mut img, 0, 0, 64);
         // Il secondo arriva prima di `OGNI_MINIATURA`: il thread del video non la calcola.
-        occhi.arrivato(0, &img);
+        occhi.arrivato(0, &img, t0 + OGNI_MINIATURA / 2);
         assert_eq!(occhi.vista().miniatura.as_ref().unwrap().numero, 1);
         assert_eq!(occhi.miniatura().unwrap().numero, 2);
     }

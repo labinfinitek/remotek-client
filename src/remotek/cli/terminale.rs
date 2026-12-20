@@ -329,7 +329,7 @@ impl InvokeUiSession for Gestore {
     fn on_rgba(&self, display: usize, img: &mut scrap::ImageRgb) {
         // Nel thread del video: solo la copia.
         if let Some(occhi) = &self.schermo {
-            occhi.arrivato(display, img);
+            occhi.arrivato(display, img, std::time::Instant::now());
         }
     }
     fn msgbox(&self, tipo: &str, titolo: &str, testo: &str, _: &str, _: bool) {

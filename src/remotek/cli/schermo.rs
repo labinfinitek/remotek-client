@@ -333,17 +333,24 @@ pub(super) fn persona_al_mouse(ultimo_input: Option<Instant>, ora: Instant) -> b
 /// `Gestore` sono vuoti).
 pub(super) fn spegni_opzioni(lc: &mut crate::client::LoginConfigHandler) {
     let mut c = lc.load_config();
+    opzioni_spente(&mut c);
+    lc.save_config(c);
+}
+
+fn opzioni_spente(c: &mut hbb_common::config::PeerConfig) {
     c.disable_audio.v = true;
     c.disable_clipboard.v = true;
     c.sync_init_clipboard.v = false;
     c.enable_file_copy_paste.v = false;
     c.privacy_mode.v = false;
     c.view_only.v = false;
-    c.show_remote_cursor.v = false;
+    // Acceso solo per la pausa: senza, il PC non manda i `CursorPosition`
+    // (`NAME_POS`, src/server/connection.rs). La forma del cursore che arriva
+    // con lui il `Gestore` la scarta.
+    c.show_remote_cursor.v = true;
     c.follow_remote_cursor.v = false;
     c.follow_remote_window.v = false;
     c.lock_after_session_end.v = false;
-    lc.save_config(c);
 }
 
 /// Un rettangolo in pixel.
@@ -809,6 +816,17 @@ pub(super) mod tests {
         occhi.cursore(t0 + ESCLUSIONE_PC + MARGINE_PAUSA + Duration::from_millis(1));
         assert!(occhi.vista().pausa);
         assert!(persona_al_mouse(None, t0));
+    }
+
+    #[test]
+    fn il_cursore_remoto_resta_acceso() {
+        let mut c = hbb_common::config::PeerConfig::default();
+        c.disable_audio.v = false;
+        opzioni_spente(&mut c);
+        // Senza, i `CursorPosition` non arrivano e la pausa non scatta.
+        assert!(c.show_remote_cursor.v);
+        assert!(c.disable_audio.v && c.disable_clipboard.v && !c.privacy_mode.v);
+        assert!(!c.follow_remote_cursor.v && !c.lock_after_session_end.v);
     }
 
     #[test]

@@ -16,6 +16,7 @@ rilasciate non si riscrivono.
 - `remotek-cli terminal`, `exec` e `tunnel` accettano `--relay`: vanno subito dal relay del server senza provare la connessione diretta, per i PC dietro reti dove la diretta si apre ma non passa (i servizi fissi risparmiano il primo tentativo; remotek-client#91).
 
 ### Corretto
+- `remotek-cli schermo`: la pausa per la persona al mouse non scattava mai, perche' il CLI spegneva il cursore remoto e senza quello il PC non manda la posizione del mouse; ora la chiede (la forma del cursore che arriva con lei si scarta).
 - `remotek-cli` (tunnel, terminal, exec): quando la connessione diretta col PC si apre ma il PC non risponde (usciva con "deadline has elapsed", per esempio da una rete con IP pubblico diverso da quello del server verso un PC dietro NAT), riprova una volta dal relay del server, come il pulsante del client grafico, e lo dice su stderr (remotek-client#90).
 
 ## [remotek-1.4.9-14] - 2026-12-11

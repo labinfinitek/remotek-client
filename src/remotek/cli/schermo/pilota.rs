@@ -1007,15 +1007,17 @@ impl Pilota {
             if let Azione::Scrivi { testo } = azione {
                 riga["lunghezza"] = testo.chars().count().into();
             }
-            self.registro
-                .scrivi(riga)
-                .map_err(|e| ferma("registro", &e, &esiti, n))?;
+            // L'esito prima del registro: un errore del registro dopo
+            // un'azione fatta lo riporta lo stesso (e l'elenco invecchia).
             esiti.push(json!({
                 "indice": i,
                 "tipo": azione.nome(),
                 "esito": esito.nome(),
                 "cambiato_ms": attesa.cambiato_dopo().map(|d| d.as_millis() as u64),
             }));
+            self.registro
+                .scrivi(riga)
+                .map_err(|e| ferma("registro", &e, &esiti, n))?;
         }
         Ok(json!({
             "fotogramma": numero,
@@ -2119,6 +2121,40 @@ mod tests {
         let fermo = errore("pausa_persona", "").con(json!({"esiti": [{"esito": "quiete"}]}));
         assert!(schermo_cambiato(&Err(fermo)));
         assert!(!schermo_cambiato(&Err(errore("pausa_persona", ""))));
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    /// Mani che, al rilascio di un tasto del mouse, fanno arrivare un
+    /// fotogramma diverso: lo schermo cambia dopo l'azione.
+    struct ManiCheCambiano(Arc<Occhi>);
+
+    impl Mani for ManiCheCambiano {
+        fn mouse(&self, mask: i32, _: i32, _: i32) {
+            if mask & MOUSE_TYPE_UP != 0 {
+                let mut img = immagine(1920, 1080, 1);
+                bianco(&mut img, 0, 0, 1000);
+                self.0.arrivato(1, &img);
+            }
+        }
+        fn tasto(&self, _: &str, _: Modificatori) {}
+        fn testo(&self, _: &str) {}
+    }
+
+    #[test]
+    fn l_elenco_invecchia_anche_se_il_registro_fallisce_dopo_l_azione() {
+        let (mut p, c, _) = con_fotogramma("elenco-registro");
+        ElenchiFinti::con(&mut p, vec![elenco_del_pc(1)]);
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"elementi"}"#)["ok"], true);
+        p.mani = Box::new(ManiCheCambiano(p.occhi.clone()));
+        // Il registro diventa di sola lettura: ogni riga fallisce.
+        let righe = c.join(RIGHE_DEL_REGISTRO);
+        p.registro.righe = File::open(&righe).unwrap();
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        // Il clic e' fatto e lo schermo e' cambiato, poi il registro fallisce.
+        assert_eq!(r["errore"]["codice"], "registro", "{r}");
+        p.registro.righe = OpenOptions::new().append(true).open(&righe).unwrap();
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["errore"]["codice"], "elenco_vecchio", "{r}");
         fs::remove_dir_all(&c).unwrap();
     }
 

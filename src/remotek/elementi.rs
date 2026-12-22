@@ -310,6 +310,31 @@ pub fn dal_pc(dati: &[u8]) -> Result<Risposta, String> {
     Ok(Risposta { n: f.n, esito })
 }
 
+/// Il desktop di input quando l'utente lavora; ogni altro (Winlogon, lo
+/// screen saver) e' bloccato.
+pub const DESKTOP_UTENTE: &str = "Default";
+/// I processi della schermata di blocco e dell'accesso.
+const PROCESSI_DI_BLOCCO: [&str; 2] = ["logonui.exe", "lockapp.exe"];
+
+/// Il desktop di input (`None` se non si legge) o la sessione dicono
+/// bloccato: nel dubbio, bloccato.
+pub fn desktop_bloccato(desktop: Option<&str>, sessione_bloccata: bool) -> bool {
+    sessione_bloccata || !desktop.is_some_and(|d| d.eq_ignore_ascii_case(DESKTOP_UTENTE))
+}
+
+/// Bloccato o no, prima di leggere la finestra in primo piano: il desktop di
+/// input, la sessione e il nome del file del processo della finestra
+/// (`None` o vuoto se non si legge).
+pub fn bloccato(desktop: Option<&str>, sessione_bloccata: bool, processo: Option<&str>) -> bool {
+    desktop_bloccato(desktop, sessione_bloccata)
+        || match processo {
+            Some(p) if !p.is_empty() => {
+                PROCESSI_DI_BLOCCO.iter().any(|b| b.eq_ignore_ascii_case(p))
+            }
+            _ => true,
+        }
+}
+
 /// Le proprieta' di un nodo, gia' lette (UI Automation: dalla cache).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proprieta {
@@ -392,14 +417,21 @@ impl Raccolta<'_> {
             if self.finito {
                 return;
             }
-            let indice = self.aggiungi(figlio, padre).unwrap_or(padre);
-            self.visita(figlio, indice, profondita + 1);
+            let p = figlio.proprieta();
+            // IsPassword illeggibile vale come password.
+            let password = p.password != Some(false);
+            let indice = self.aggiungi(figlio, p, padre).unwrap_or(padre);
+            // Dentro un campo password non si scende: i nomi dei figli
+            // potrebbero ripetere il testo.
+            if !password {
+                self.visita(figlio, indice, profondita + 1);
+            }
         }
     }
 
-    /// Il nodo nell'elenco, se si vede: il suo indice.
-    fn aggiungi<N: Nodo>(&mut self, nodo: &N, padre: u32) -> Option<u32> {
-        let p = nodo.proprieta();
+    /// Il nodo (con le sue proprieta' `p`) nell'elenco, se si vede: il suo
+    /// indice.
+    fn aggiungi<N: Nodo>(&mut self, nodo: &N, p: Proprieta, padre: u32) -> Option<u32> {
         if p.fuori_schermo {
             return None;
         }
@@ -717,6 +749,59 @@ mod tests {
         };
         e.limita();
         assert_eq!(e.valore, None);
+    }
+
+    #[test]
+    fn dentro_un_campo_password_non_si_scende() {
+        let a = Albero::nuovo();
+        let figlio = |nome: &str| a.nodo(proprieta(Tipo::Testo, nome, [12, 12, 50, 10]), vec![]);
+        let mut password = a.campo("Password", "Segreta!123", Some(true));
+        password.figli = Ok(vec![figlio("Segreta!123")]);
+        let mut illeggibile = a.campo("PIN", "Riservato456", None);
+        illeggibile.figli = Ok(vec![figlio("Riservato456")]);
+        let mut utente = a.campo("Utente", "mario", Some(false));
+        utente.figli = Ok(vec![figlio("suggerimento")]);
+        let radice = a.nodo(
+            proprieta(Tipo::Finestra, "Accesso", SCHERMO),
+            vec![password, illeggibile, utente],
+        );
+        let e = leggi(&radice);
+        let nomi: Vec<&str> = e.elementi.iter().map(|e| e.nome.as_str()).collect();
+        assert_eq!(nomi, ["Password", "PIN", "Utente", "suggerimento"]);
+        assert_eq!(*a.0.borrow(), ["Utente"]);
+        let json = String::from_utf8(Risposta { n: 1, esito: Ok(e) }.in_json().unwrap()).unwrap();
+        assert!(
+            !json.contains("Segreta") && !json.contains("Riservato"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn bloccato_nel_dubbio() {
+        let lavoro = Some("Default");
+        assert!(!bloccato(lavoro, false, Some("app.exe")));
+        assert!(!bloccato(Some("default"), false, Some("APP.EXE")));
+        assert!(!desktop_bloccato(lavoro, false));
+        for (desktop, sessione, processo) in [
+            (None, false, Some("app.exe")),
+            (Some("Winlogon"), false, Some("app.exe")),
+            (Some("Screen-saver"), false, Some("app.exe")),
+            (lavoro, true, Some("app.exe")),
+            (lavoro, false, None),
+            (lavoro, false, Some("")),
+            (lavoro, false, Some("LogonUI.exe")),
+            (lavoro, false, Some("logonui.EXE")),
+            (lavoro, false, Some("LockApp.exe")),
+            (lavoro, false, Some("LOCKAPP.EXE")),
+        ] {
+            assert!(
+                bloccato(desktop, sessione, processo),
+                "{desktop:?} {sessione} {processo:?}"
+            );
+        }
+        assert!(desktop_bloccato(None, false));
+        assert!(desktop_bloccato(Some("Winlogon"), false));
+        assert!(desktop_bloccato(lavoro, true));
     }
 
     #[test]

@@ -3,9 +3,14 @@
 //! limiti di tempo per chiamata, una `IUIAutomationCacheRequest` per le
 //! proprieta' di un livello alla volta (vista "control view"). Il valore
 //! (`ValuePattern`) non sta nella cache: si chiede elemento per elemento,
-//! e mai a un campo password o con `IsPassword` illeggibile.
+//! e mai a un campo password o con `IsPassword` illeggibile. Prima di
+//! leggere: desktop di input, sessione e processo della finestra
+//! (`bloccato`), e il thread agganciato al desktop di input.
 
-use super::{raccogli, Finestra, Lettore, Lettura, Nodo, Proprieta, Risposta, Tipo};
+use super::{
+    bloccato, desktop_bloccato, raccogli, Finestra, Lettore, Lettura, Nodo, Proprieta, Risposta,
+    Tipo,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -15,11 +20,14 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS,
-    DESKTOP_READOBJECTS, UOI_NAME,
+    CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
+    DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,
+    DESKTOP_ENUMERATE, DESKTOP_HOOKCONTROL, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+    UOI_NAME,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::Variant::{
     VariantClear, VariantToBoolean, VariantToInt32, VARIANT, VT_BSTR, VT_EMPTY,
@@ -34,11 +42,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// transazione), in millisecondi: un programma appeso non tiene il thread
 /// oltre la richiesta.
 const TEMPO_CHIAMATA_MS: u32 = 1000;
-/// Il desktop di input quando l'utente lavora; ogni altro (Winlogon, lo
-/// screen saver) e' bloccato.
-const DESKTOP_UTENTE: &str = "Default";
-/// I processi della schermata di blocco e dell'accesso.
-const PROCESSI_DI_BLOCCO: [&str; 2] = ["logonui.exe", "lockapp.exe"];
+/// I diritti sul desktop di input: leggerne il nome e agganciarci il thread.
+const DIRITTI_DESKTOP: DESKTOP_ACCESS_FLAGS = DESKTOP_ACCESS_FLAGS(
+    DESKTOP_READOBJECTS.0
+        | DESKTOP_ENUMERATE.0
+        | DESKTOP_WRITEOBJECTS.0
+        | DESKTOP_CREATEWINDOW.0
+        | DESKTOP_CREATEMENU.0
+        | DESKTOP_HOOKCONTROL.0,
+);
 
 /// Le proprieta' nella cache, per ogni elemento.
 const IN_CACHE: [UIA_PROPERTY_ID; 14] = [
@@ -92,39 +104,105 @@ impl Uia {
 }
 
 struct LetturaUia {
+    /// COM e UI Automation, preparati alla prima lettura (dopo l'aggancio al
+    /// desktop di input): `None` prima o se non si preparano.
     uia: Option<Uia>,
+    provato: bool,
     eseguibile: Option<PathBuf>,
+    /// Il desktop di input agganciato al thread da noi: in uso, non si
+    /// chiude finche' non lo sostituisce un altro.
+    agganciato: Option<HDESK>,
 }
 
 impl LetturaUia {
     fn nuova() -> Self {
-        let uia = Uia::nuova()
-            .map_err(|e| hbb_common::log::warn!("elementi: UI Automation non disponibile: {e}"))
-            .ok();
         let eseguibile = std::env::current_exe()
             .map_err(|e| hbb_common::log::warn!("elementi: eseguibile di Remotek: {e}"))
             .ok();
-        Self { uia, eseguibile }
+        Self {
+            uia: None,
+            provato: false,
+            eseguibile,
+            agganciato: None,
+        }
+    }
+
+    /// Il thread sul desktop di input `input` (gia' controllato: e' quello
+    /// dell'utente). `GetForegroundWindow` guarda il desktop del thread, e
+    /// `--server` parte senza `lpDesktop`; chi manda mouse e tastiera lo
+    /// segue con `try_change_desktop`, questo thread qui. Se non riesce, una
+    /// riga di warn e la lettura prosegue.
+    fn aggancia(&mut self, input: HDESK, nome: &str) {
+        let attuale = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
+            .ok()
+            .and_then(nome_desktop);
+        if attuale.is_some_and(|a| a.eq_ignore_ascii_case(nome)) {
+            chiudi(input);
+            return;
+        }
+        match unsafe { SetThreadDesktop(input) } {
+            Ok(()) => {
+                if let Some(vecchio) = self.agganciato.replace(input) {
+                    chiudi(vecchio);
+                }
+            }
+            Err(e) => {
+                hbb_common::log::warn!("elementi: thread non agganciato al desktop {nome}: {e}");
+                chiudi(input);
+            }
+        }
+    }
+
+    /// COM e UI Automation alla prima lettura; `false` se non ci sono.
+    fn prepara(&mut self) -> bool {
+        if !self.provato {
+            self.provato = true;
+            self.uia = Uia::nuova()
+                .map_err(|e| hbb_common::log::warn!("elementi: UI Automation non disponibile: {e}"))
+                .ok();
+        }
+        self.uia.is_some()
     }
 }
 
 impl Lettura for LetturaUia {
     fn leggi(&mut self, n: u64, scadenza: Instant) -> Risposta {
-        let Some(uia) = &self.uia else {
-            return Risposta::errore(n, "non_disponibile");
-        };
         // Prima di tutto, e nel dubbio bloccato: niente si legge.
-        if desktop_bloccato() {
+        let input =
+            match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DIRITTI_DESKTOP) } {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    hbb_common::log::debug!("elementi: desktop di input: {e}");
+                    None
+                }
+            };
+        let desktop = input.and_then(nome_desktop);
+        let sessione_bloccata = crate::platform::is_locked();
+        let (Some(input), Some(nome)) = (input, desktop.as_deref()) else {
+            if let Some(d) = input {
+                chiudi(d);
+            }
             return Risposta::errore(n, "schermo_bloccato");
+        };
+        if desktop_bloccato(Some(nome), sessione_bloccata) {
+            chiudi(input);
+            return Risposta::errore(n, "schermo_bloccato");
+        }
+        self.aggancia(input, nome);
+        if !self.prepara() {
+            return Risposta::errore(n, "non_disponibile");
         }
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_invalid() {
             return Risposta::errore(n, "nessuna_finestra");
         }
         let (processo, file) = processo(hwnd, self.eseguibile.as_deref());
-        if PROCESSI_DI_BLOCCO.contains(&file.to_lowercase().as_str()) {
+        if bloccato(Some(nome), sessione_bloccata, file.as_deref()) {
             return Risposta::errore(n, "schermo_bloccato");
         }
+        let Some(uia) = &self.uia else {
+            return Risposta::errore(n, "non_disponibile");
+        };
         let radice = match unsafe { uia.uia.ElementFromHandleBuildCache(hwnd, &uia.cache) } {
             Ok(e) => NodoUia {
                 e,
@@ -151,55 +229,54 @@ impl Lettura for LetturaUia {
     }
 }
 
-/// Il desktop di input non e' quello dell'utente (blocco, accesso, UAC), o
-/// non si riesce a saperlo.
-fn desktop_bloccato() -> bool {
-    unsafe {
-        let desktop = match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
-            Ok(d) => d,
-            Err(e) => {
-                hbb_common::log::debug!("elementi: desktop di input: {e}");
-                return true;
-            }
-        };
-        let mut nome = [0u16; 64];
-        let letto = GetUserObjectInformationW(
-            HANDLE(desktop.0),
+fn chiudi(d: HDESK) {
+    if let Err(e) = unsafe { CloseDesktop(d) } {
+        hbb_common::log::debug!("elementi: CloseDesktop: {e}");
+    }
+}
+
+/// Il nome di un desktop (`Default`, `Winlogon`...); `None` se non si legge.
+fn nome_desktop(d: HDESK) -> Option<String> {
+    let mut nome = [0u16; 64];
+    let letto = unsafe {
+        GetUserObjectInformationW(
+            HANDLE(d.0),
             UOI_NAME,
             Some(nome.as_mut_ptr().cast()),
             (nome.len() * 2) as u32,
             None,
-        );
-        if let Err(e) = CloseDesktop(desktop) {
-            hbb_common::log::debug!("elementi: CloseDesktop: {e}");
+        )
+    };
+    match letto {
+        Ok(()) => {
+            let fine = nome.iter().position(|c| *c == 0).unwrap_or(nome.len());
+            Some(String::from_utf16_lossy(&nome[..fine]))
         }
-        match letto {
-            Ok(()) => {
-                let fine = nome.iter().position(|c| *c == 0).unwrap_or(nome.len());
-                !String::from_utf16_lossy(&nome[..fine]).eq_ignore_ascii_case(DESKTOP_UTENTE)
-            }
-            Err(e) => {
-                hbb_common::log::debug!("elementi: nome del desktop di input: {e}");
-                true
-            }
+        Err(e) => {
+            hbb_common::log::debug!("elementi: nome del desktop: {e}");
+            None
         }
     }
 }
 
 /// Il processo della finestra: il nome da mostrare (con "(Remotek)" se e'
-/// lo stesso eseguibile di questo processo) e il nome del file.
-fn processo(hwnd: HWND, nostro: Option<&Path>) -> (String, String) {
+/// lo stesso eseguibile di questo processo) e il nome del file, `None` se
+/// non si legge.
+fn processo(hwnd: HWND, nostro: Option<&Path>) -> (String, Option<String>) {
     let percorso = match percorso_del_processo(hwnd) {
         Ok(p) => p,
         Err(e) => {
             hbb_common::log::debug!("elementi: processo della finestra: {e}");
-            return ("sconosciuto".to_owned(), String::new());
+            return ("sconosciuto".to_owned(), None);
         }
     };
-    let file = percorso
+    let Some(file) = percorso
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .filter(|f| !f.is_empty())
+    else {
+        return ("sconosciuto".to_owned(), None);
+    };
     let stesso = nostro.is_some_and(|n| {
         n.to_string_lossy()
             .eq_ignore_ascii_case(&percorso.to_string_lossy())
@@ -209,7 +286,7 @@ fn processo(hwnd: HWND, nostro: Option<&Path>) -> (String, String) {
     } else {
         file.clone()
     };
-    (mostrato, file)
+    (mostrato, Some(file))
 }
 
 fn percorso_del_processo(hwnd: HWND) -> windows::core::Result<PathBuf> {

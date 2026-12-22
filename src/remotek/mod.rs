@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod destinazioni;
 pub mod dichiarazione;
+pub mod elementi;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod exec;
 pub mod firma;

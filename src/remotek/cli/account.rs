@@ -336,6 +336,17 @@ fn corpo_lasciapassare_tunnel(id: &str, porte: &[u16], durata: Option<u32>) -> V
     corpo
 }
 
+/// Schermo (ADR-0039, fase B): `capacita` = `schermo`, sempre da utente (lo
+/// schermo non ha shell ne' identita' sul PC; l'API firma `porte` = `[]`) e,
+/// se data, la durata (senza, l'API da' 3600 secondi).
+fn corpo_lasciapassare_schermo(id: &str, durata: Option<u32>) -> Value {
+    let mut corpo = json!({ "id": id, "capacita": "schermo", "modo": "utente" });
+    if let Some(d) = durata {
+        corpo["durata"] = json!(d);
+    }
+    corpo
+}
+
 /// La risposta di `POST /api/agente/lasciapassare`: la stringa, o il motivo
 /// che l'API scrive in `error` (PC fuori dalla rubrica, funzione spenta, ...).
 /// Un 401 e' l'accesso scaduto o revocato, come in [`verifica_accesso`].
@@ -370,6 +381,11 @@ pub(super) async fn lasciapassare_tunnel(
     durata: Option<u32>,
 ) -> Result<String, String> {
     lasciapassare_su(&api()?, corpo_lasciapassare_tunnel(id, porte, durata)).await
+}
+
+/// Il lasciapassare di schermo per il PC `id`.
+pub(super) async fn lasciapassare_schermo(id: &str, durata: Option<u32>) -> Result<String, String> {
+    lasciapassare_su(&api()?, corpo_lasciapassare_schermo(id, durata)).await
 }
 
 async fn lasciapassare_su(api: &str, corpo: Value) -> Result<String, String> {
@@ -547,6 +563,14 @@ mod tests {
         assert_eq!(
             corpo_lasciapassare_tunnel("123456789", &[1433], None),
             json!({"id": "123456789", "capacita": "tunnel", "modo": "utente", "porte": [1433]})
+        );
+        assert_eq!(
+            corpo_lasciapassare_schermo("123456789", Some(600)),
+            json!({"id": "123456789", "capacita": "schermo", "modo": "utente", "durata": 600})
+        );
+        assert_eq!(
+            corpo_lasciapassare_schermo("123456789", None),
+            json!({"id": "123456789", "capacita": "schermo", "modo": "utente"})
         );
         assert_eq!(
             esito_lasciapassare(&risposta(200, r#"{"lasciapassare":"pay.firma"}"#)),

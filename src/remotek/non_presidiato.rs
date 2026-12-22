@@ -154,7 +154,7 @@ pub fn ammesso_senza_clic(valido: Option<&Valido>, elenco: &Elenco, porte: &Port
     let nome = match v.capacita {
         Capacita::Terminale => "terminale",
         Capacita::Exec => "exec",
-        Capacita::Tunnel { .. } => return Ammesso::No,
+        Capacita::Tunnel { .. } | Capacita::Schermo { .. } => return Ammesso::No,
     };
     let ammesso = match elenco {
         Elenco::Assente => v.capacita == Capacita::Terminale,

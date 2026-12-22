@@ -122,6 +122,19 @@ pub struct Agente {
     /// Il tunnel dell'agente (ADR-0036): la richiesta sopra i pulsanti.
     #[serde(default)]
     pub tunnel: Option<RichiestaTunnel>,
+    /// Lo schermo dell'agente (ADR-0039, fase B): la richiesta sopra i
+    /// pulsanti e la scheda che dice che e' l'agente.
+    #[serde(default)]
+    pub schermo: Option<RichiestaSchermo>,
+}
+
+/// Chi chiede lo schermo e per quanto, dal lasciapassare verificato.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RichiestaSchermo {
+    pub agente: String,
+    pub tecnico: String,
+    /// Secondi.
+    pub durata: u32,
 }
 
 /// Chi chiede il tunnel, verso quali porte e per quanto, dal lasciapassare
@@ -140,7 +153,8 @@ pub struct RichiestaTunnel {
     pub destinazioni: Vec<std::net::SocketAddrV4>,
 }
 
-/// L'[`Agente`] per il CM: con un lasciapassare valido di exec o di tunnel,
+/// L'[`Agente`] per il CM: con un lasciapassare valido di exec, di tunnel o
+/// di schermo,
 /// o con la [`richiesta`] dell'amministratore; altrimenti niente, e il CM
 /// resta quello di upstream. `script`: lo script del login, che va al CM solo
 /// con exec.
@@ -165,11 +179,20 @@ pub fn agente(
         }),
         _ => None,
     });
-    (exec || amministratore.is_some() || tunnel.is_some()).then(|| Agente {
+    let schermo = valido.and_then(|v| match v.capacita {
+        lasciapassare::Capacita::Schermo { durata } if !terminale => Some(RichiestaSchermo {
+            agente: v.agente.clone(),
+            tecnico: v.tecnico.clone(),
+            durata,
+        }),
+        _ => None,
+    });
+    (exec || amministratore.is_some() || tunnel.is_some() || schermo.is_some()).then(|| Agente {
         exec,
         amministratore,
         script: script.filter(|_| exec).map(<[u8]>::to_vec),
         tunnel,
+        schermo,
     })
 }
 
@@ -375,6 +398,8 @@ pub struct Scheda {
     pub script_vuoto: Option<String>,
     /// Il testo della richiesta del tunnel, sopra "Accetta" e "Annulla".
     pub tunnel: Option<String>,
+    /// Il testo della richiesta dello schermo dell'agente, allo stesso posto.
+    pub schermo: Option<String>,
 }
 
 /// Lo script come lo mostra il riquadro "Script" della vista: stesso codice,
@@ -391,6 +416,14 @@ pub fn scheda(agente: Agente, lingua: Lingua) -> Scheda {
     let etichetta = if agente.tunnel.is_some() {
         // "Tunnel" nelle due lingue.
         Some("Tunnel".to_owned())
+    } else if agente.schermo.is_some() {
+        Some(
+            match lingua {
+                Lingua::Italiano => "Agente AI",
+                Lingua::Inglese => "AI agent",
+            }
+            .to_owned(),
+        )
     } else {
         agente.exec.then(|| {
             match lingua {
@@ -413,6 +446,30 @@ pub fn scheda(agente: Agente, lingua: Lingua) -> Scheda {
         script: agente.script.as_deref().map(script_visibile),
         script_vuoto,
         tunnel: agente.tunnel.map(|t| testo_tunnel(&t, lingua)),
+        schermo: agente.schermo.map(|s| testo_schermo(&s, lingua)),
+    }
+}
+
+/// "L'agente AI <agente> (di <tecnico>) vuole vedere lo schermo e usare mouse
+/// e tastiera per al massimo N minuti". I minuti arrotondano in su, come per
+/// il tunnel: la sessione non dura mai piu' di quanto dice.
+pub fn testo_schermo(s: &RichiestaSchermo, lingua: Lingua) -> String {
+    let minuti = (s.durata + 59) / 60;
+    match lingua {
+        Lingua::Italiano => format!(
+            "L'agente AI {} (di {}) vuole vedere lo schermo e usare mouse e tastiera per al massimo {} {}",
+            s.agente,
+            s.tecnico,
+            minuti,
+            if minuti == 1 { "minuto" } else { "minuti" }
+        ),
+        Lingua::Inglese => format!(
+            "The AI agent {} (of {}) wants to see the screen and use mouse and keyboard for at most {} {}",
+            s.agente,
+            s.tecnico,
+            minuti,
+            if minuti == 1 { "minute" } else { "minutes" }
+        ),
     }
 }
 
@@ -735,6 +792,7 @@ mod tests {
                 "script": "Get-Date\r\n",
                 "script_vuoto": null,
                 "tunnel": null,
+                "schermo": null,
             })
         );
     }
@@ -911,5 +969,66 @@ mod tests {
             ),
             ("Accept as administrator", Some("Accept as user"), "Decline")
         );
+    }
+
+    fn schermo(durata: u32) -> Valido {
+        Valido {
+            modo: lasciapassare::Modo::Utente,
+            capacita: lasciapassare::Capacita::Schermo { durata },
+            ..valido()
+        }
+    }
+
+    #[test]
+    fn lo_schermo_nelle_due_lingue_con_i_minuti() {
+        let a = agente(Some(&schermo(3600)), false, Pc::Installato, None).unwrap();
+        assert_eq!(
+            (a.exec, a.amministratore.is_some(), a.tunnel.is_some()),
+            (false, false, false)
+        );
+        let it = scheda(a.clone(), Lingua::Italiano);
+        assert_eq!(
+            it.schermo.as_deref(),
+            Some("L'agente AI agente-mario (di mario) vuole vedere lo schermo e usare mouse e tastiera per al massimo 60 minuti")
+        );
+        assert_eq!(it.etichetta.as_deref(), Some("Agente AI"));
+        let en = scheda(a, Lingua::Inglese);
+        assert_eq!(
+            en.schermo.as_deref(),
+            Some("The AI agent agente-mario (of mario) wants to see the screen and use mouse and keyboard for at most 60 minutes")
+        );
+        assert_eq!(en.etichetta.as_deref(), Some("AI agent"));
+        // I minuti arrotondano in su, al singolare uno.
+        let a = agente(Some(&schermo(61)), false, Pc::Altro, None).unwrap();
+        assert!(scheda(a, Lingua::Italiano)
+            .schermo
+            .unwrap()
+            .ends_with("per al massimo 2 minuti"));
+        let a = agente(Some(&schermo(60)), false, Pc::Altro, None).unwrap();
+        assert!(scheda(a.clone(), Lingua::Italiano)
+            .schermo
+            .unwrap()
+            .ends_with("per al massimo 1 minuto"));
+        assert!(scheda(a, Lingua::Inglese)
+            .schermo
+            .unwrap()
+            .ends_with("for at most 1 minute"));
+        // Mai nella scheda di un terminale; il campo di un servizio di prima
+        // si legge ancora, senza schermo.
+        assert_eq!(
+            agente(Some(&schermo(600)), true, Pc::Installato, None),
+            None
+        );
+        let vecchio: Agente = serde_json::from_value(json!({"exec": false})).unwrap();
+        assert_eq!(vecchio.schermo, None);
+        // Il nome dell'app non e' mai scritto a mano nel testo.
+        let r = RichiestaSchermo {
+            agente: "a".into(),
+            tecnico: "t".into(),
+            durata: 60,
+        };
+        for lingua in [Lingua::Italiano, Lingua::Inglese] {
+            assert!(!testo_schermo(&r, lingua).contains("Remotek"));
+        }
     }
 }

@@ -7,8 +7,10 @@
 //! sui byte del payload, prima di leggere il JSON; poi versione, capacita',
 //! modo, PC, finestra di tempo con 30 secondi di tolleranza, nonce mai visto.
 //! Il `v` = 1 e' il terminale da amministratore; del `v` = 2 valgono `exec`
-//! (ADR-0033) e `tunnel` (ADR-0036), da amministratore o da utente: ogni altra
-//! capacita' vale come nessun lasciapassare finche' il suo passo non arriva. I
+//! (ADR-0033), `tunnel` (ADR-0036) e `schermo` (ADR-0039, fase B), da
+//! amministratore o da utente: ogni altra capacita' vale come nessun
+//! lasciapassare finche' il suo passo non arriva. Il lasciapassare di schermo
+//! viaggia nel login di una sessione di controllo normale ([`togli`]). I
 //! nonce visti stanno su file (`lasciapassare-visti.json` nella cartella di
 //! configurazione del servizio, solo SYSTEM e Administrators su Windows, solo
 //! il proprietario altrove) fino a `scade + 30`, cosi' un riavvio del servizio
@@ -74,13 +76,18 @@ pub enum Capacita {
     /// `v` = 2, `capacita` = `tunnel` (ADR-0036): le porte del PC (da 1 a 8,
     /// diverse) e la durata in secondi (da 60 a 28800).
     Tunnel { porte: Vec<u16>, durata: u32 },
+    /// `v` = 2, `capacita` = `schermo` (ADR-0039, fase B): `porte` = `[]` e
+    /// la durata in secondi (da 60 a 28800).
+    Schermo { durata: u32 },
 }
 
 /// Il lasciapassare chiede l'amministratore: la finestra del caso 2, la
 /// scelta del cliente e SYSTEM decidono con questo, mai con `is_some()`.
-/// Il tunnel non ha shell ne' identita' sul PC: mai amministratore.
+/// Tunnel e schermo non hanno shell ne' identita' sul PC: mai amministratore.
 pub fn amministratore(valido: Option<&Valido>) -> bool {
-    valido.is_some_and(|v| v.modo == Modo::Amministratore && !tunnel(Some(v)))
+    valido.is_some_and(|v| {
+        v.modo == Modo::Amministratore && matches!(v.capacita, Capacita::Terminale | Capacita::Exec)
+    })
 }
 
 /// Il lasciapassare della connessione e' di tunnel (ADR-0036).
@@ -88,12 +95,17 @@ pub fn tunnel(valido: Option<&Valido>) -> bool {
     valido.is_some_and(|v| matches!(v.capacita, Capacita::Tunnel { .. }))
 }
 
-/// Nel login del terminale un lasciapassare di tunnel non vale: si prosegue
-/// come senza, con una riga di warn.
+/// Il lasciapassare della connessione e' di schermo (ADR-0039, fase B).
+pub fn schermo(valido: Option<&Valido>) -> bool {
+    valido.is_some_and(|v| matches!(v.capacita, Capacita::Schermo { .. }))
+}
+
+/// Nel login del terminale un lasciapassare di tunnel o di schermo non vale:
+/// si prosegue come senza, con una riga di warn.
 pub fn per_il_terminale(valido: Option<Valido>, controllante: &str) -> Option<Valido> {
-    if tunnel(valido.as_ref()) {
+    if tunnel(valido.as_ref()) || schermo(valido.as_ref()) {
         log::warn!(
-            "lasciapassare di tunnel nel login di un terminale: scartato (controllante {})",
+            "lasciapassare di tunnel o di schermo nel login di un terminale: scartato (controllante {})",
             controllante
         );
         return None;
@@ -116,8 +128,8 @@ pub enum Rifiuto {
     VersioneOModo,
     /// Un `v` = 2 con una capacita' che il PC non accetta ancora.
     Capacita,
-    /// Un `v` = 2 exec con porte o durata, o un tunnel con porte o durata
-    /// fuori dalle regole.
+    /// Un `v` = 2 exec con porte o durata, o un tunnel o uno schermo con
+    /// porte o durata fuori dalle regole.
     PorteODurata,
     AltroPc,
     NonAncoraValido,
@@ -159,24 +171,47 @@ struct Payload {
     nonce: String,
 }
 
-/// Toglie il lasciapassare dal login di un terminale o del tunnel (ADR-0036:
-/// port forward con host vuoto e porta 0, `tunnel::forma_del_tunnel`):
-/// `os_login` con lo username vuoto e la password no. Il modo con le
-/// credenziali di Windows (username non vuoto), il port forward dei tecnici
-/// (host e porta veri, con la "Password del SO" salvata) e gli altri tipi di
-/// connessione restano com'erano.
+/// Toglie il lasciapassare dal login di un terminale, del tunnel (ADR-0036:
+/// port forward con host vuoto e porta 0, `tunnel::forma_del_tunnel`) o di
+/// una sessione di controllo normale (`union` assente, ADR-0039 fase B):
+/// `os_login` con lo username vuoto e la password no. Nel controllo normale
+/// la password si toglie solo se ha la [`forma_del_lasciapassare`]: li' puo'
+/// essere la "Password del SO" salvata da un tecnico, che resta al suo posto.
+/// Il modo con le credenziali di Windows (username non vuoto), il port
+/// forward dei tecnici (host e porta veri) e gli altri tipi di connessione
+/// restano com'erano.
 pub fn togli(lr: &mut LoginRequest) -> Option<String> {
-    match &lr.union {
-        Some(login_request::Union::Terminal(_)) => {}
+    let controllo = match &lr.union {
+        Some(login_request::Union::Terminal(_)) => false,
         Some(login_request::Union::PortForward(pf))
-            if super::tunnel::forma_del_tunnel(&pf.host, pf.port) => {}
+            if super::tunnel::forma_del_tunnel(&pf.host, pf.port) =>
+        {
+            false
+        }
+        None => true,
         _ => return None,
-    }
+    };
     let os = lr.os_login.as_mut()?;
     if !os.username.is_empty() || os.password.is_empty() {
         return None;
     }
+    if controllo && !forma_del_lasciapassare(&os.password) {
+        return None;
+    }
     Some(std::mem::take(&mut os.password))
+}
+
+/// La stringa ha la forma di un lasciapassare: payload base64url di un
+/// oggetto JSON, un punto, 64 byte di firma in base64url. Non dice se e'
+/// valido: lo dice [`verifica`].
+pub fn forma_del_lasciapassare(stringa: &str) -> bool {
+    let Some((payload, firma)) = stringa.split_once('.') else {
+        return false;
+    };
+    let oggetto = URL_SAFE_NO_PAD
+        .decode(payload)
+        .is_ok_and(|p| p.first() == Some(&b'{') && p.last() == Some(&b'}'));
+    oggetto && URL_SAFE_NO_PAD.decode(firma).is_ok_and(|f| f.len() == 64)
 }
 
 /// Il lasciapassare vale solo nel primo login della connessione. Upstream
@@ -259,7 +294,8 @@ pub fn verifica(
 /// `v` = 1: solo `amministratore`, il terminale. `v` = 2, con
 /// `amministratore` o `utente`: `exec` con `porte` = `[]` e `durata` = 0;
 /// `tunnel` con le porte e la durata di `tunnel::porte_valide` e
-/// `tunnel::durata_valida`.
+/// `tunnel::durata_valida`; `schermo` con `porte` = `[]` e la durata di
+/// `tunnel::durata_valida` (0, dell'API prima di remotek-api#163, no).
 fn modo_e_capacita(p: &Payload) -> Result<(Modo, Capacita), Rifiuto> {
     let modo = match p.modo.as_str() {
         "amministratore" => Modo::Amministratore,
@@ -276,6 +312,19 @@ fn modo_e_capacita(p: &Payload) -> Result<(Modo, Capacita), Rifiuto> {
                     modo,
                     Capacita::Tunnel {
                         porte: porte.clone(),
+                        durata: durata as u32,
+                    },
+                ))
+            }
+            _ => Err(Rifiuto::PorteODurata),
+        },
+        2 if p.capacita == "schermo" => match (&p.porte, p.durata) {
+            (Some(porte), Some(durata))
+                if porte.is_empty() && super::tunnel::durata_valida(durata) =>
+            {
+                Ok((
+                    modo,
+                    Capacita::Schermo {
                         durata: durata as u32,
                     },
                 ))
@@ -698,7 +747,7 @@ mod tests {
 
     #[test]
     fn v2_non_exec_o_con_porte_e_v1_utente_rifiutati() {
-        for capacita in ["terminale", "file", "schermo", ""] {
+        for capacita in ["terminale", "file", ""] {
             assert_eq!(
                 prova(
                     &v2(capacita, "amministratore", "[]", 0),
@@ -740,6 +789,74 @@ mod tests {
             prova(&v1_utente, CHIAVE_PROVA, PC, EMESSO),
             Err(Rifiuto::VersioneOModo)
         );
+    }
+
+    #[test]
+    fn schermo_con_la_durata_nei_due_modi() {
+        for (modo, atteso) in [
+            ("amministratore", Modo::Amministratore),
+            ("utente", Modo::Utente),
+        ] {
+            for durata in [60, 3600, 28800] {
+                let v =
+                    prova(&v2("schermo", modo, "[]", durata), CHIAVE_PROVA, PC, EMESSO).unwrap();
+                assert_eq!(
+                    (v.modo, &v.capacita),
+                    (
+                        atteso,
+                        &Capacita::Schermo {
+                            durata: durata as u32
+                        }
+                    )
+                );
+                // Mai amministratore, non tunnel, non exec.
+                assert!(schermo(Some(&v)) && !amministratore(Some(&v)));
+                assert!(!tunnel(Some(&v)) && !exec(Some(&v)));
+            }
+        }
+        // Durata 0 (l'API prima di remotek-api#163) o fuori limite, porte.
+        for (porte, durata) in [
+            ("[]", 0),
+            ("[]", 59),
+            ("[]", 28801),
+            ("[]", -60),
+            ("[22]", 3600),
+        ] {
+            assert_eq!(
+                prova(
+                    &v2("schermo", "utente", porte, durata),
+                    CHIAVE_PROVA,
+                    PC,
+                    EMESSO
+                ),
+                Err(Rifiuto::PorteODurata),
+                "{porte} {durata}"
+            );
+        }
+        // Senza porte o senza durata.
+        for payload in [
+            r#"{"v":2,"pc":"999000111","agente":"a","tecnico":"t","modo":"utente","capacita":"schermo","durata":600,"emesso":1791000000,"scade":1791000060,"nonce":"n"}"#,
+            r#"{"v":2,"pc":"999000111","agente":"a","tecnico":"t","modo":"utente","capacita":"schermo","porte":[],"emesso":1791000000,"scade":1791000060,"nonce":"n"}"#,
+        ] {
+            assert_eq!(
+                prova(&firmato(payload), CHIAVE_PROVA, PC, EMESSO),
+                Err(Rifiuto::PorteODurata)
+            );
+        }
+        // Altro PC e tempo come per gli altri.
+        let s = v2("schermo", "utente", "[]", 600);
+        assert_eq!(
+            prova(&s, CHIAVE_PROVA, "999000112", EMESSO),
+            Err(Rifiuto::AltroPc)
+        );
+        assert_eq!(
+            prova(&s, CHIAVE_PROVA, PC, EMESSO + 60 + 31),
+            Err(Rifiuto::Scaduto)
+        );
+        // Nel login del terminale lo schermo non vale.
+        let v = prova(&s, CHIAVE_PROVA, PC, EMESSO).ok();
+        assert!(v.is_some());
+        assert_eq!(per_il_terminale(v, "1"), None);
     }
 
     #[test]
@@ -860,6 +977,44 @@ mod tests {
                     crate::remotek::tunnel::LoginPortForward::Upstream
                 );
             }
+        }
+        // Dal login di controllo normale (`union` assente) solo una stringa
+        // con la forma di un lasciapassare; la "Password del SO" salvata da
+        // un tecnico resta al suo posto.
+        let mut lr = login("", VETTORE, false);
+        assert_eq!(togli(&mut lr).as_deref(), Some(VETTORE));
+        assert_eq!(lr.os_login.password, "");
+        for password in [
+            "pw",
+            "Passw0rd!",
+            "a.b",
+            "abc.def",
+            "eyJ2IjoxfQ.corta",
+            &VETTORE.replacen('.', "", 1),
+            &format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode("non json"),
+                VETTORE.split_once('.').unwrap().1
+            ),
+        ] {
+            let mut lr = login("", password, false);
+            assert_eq!(togli(&mut lr), None, "{password}");
+            assert_eq!(lr.os_login.password, password);
+            assert!(!forma_del_lasciapassare(password), "{password}");
+        }
+        // Con lo username (le credenziali di Windows) nemmeno la forma.
+        let mut lr = login("Administrator", VETTORE, false);
+        assert_eq!(togli(&mut lr), None);
+        assert_eq!(lr.os_login.password, VETTORE);
+        // File e videocamera restano come sono, anche con la forma.
+        for tipo in ["file", "videocamera"] {
+            let mut lr = login("", VETTORE, false);
+            match tipo {
+                "file" => lr.set_file_transfer(Default::default()),
+                _ => lr.set_view_camera(Default::default()),
+            }
+            assert_eq!(togli(&mut lr), None, "{tipo}");
+            assert_eq!(lr.os_login.password, VETTORE);
         }
         // Le credenziali di Windows, un login senza password e le altre
         // connessioni restano come sono.

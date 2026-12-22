@@ -227,4 +227,22 @@ void main() {
     expect(remotekTieneIlCm(false, null), isFalse);
     expect(remotekTieneIlCm(false, scheda(json)), isFalse);
   });
+
+  // ADR-0039, fase B: lo schermo dell'agente, come il tunnel.
+  test('lo schermo: testo sopra i pulsanti, etichetta, CM sempre visibile', () {
+    const testo =
+        "L'agente AI agente-mario (di mario) vuole vedere lo schermo e usare mouse e tastiera per al massimo 60 minuti";
+    final schermo = {
+      'etichetta': 'Agente AI',
+      'finestra': null,
+      'tunnel': null,
+      'schermo': testo,
+    };
+    expect(remotekTunnel(schermo), testo);
+    expect(remotekEtichetta(schermo), 'Agente AI');
+    expect(RemotekScelta.daJson(schermo), isNull);
+    expect(remotekRichiestaTunnel(schermo), hasLength(1));
+    expect(remotekTieneIlCm(false, schermo), isTrue);
+    expect(remotekTunnel({'tunnel': null, 'schermo': 1}), isNull);
+  });
 }

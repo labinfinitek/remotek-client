@@ -418,6 +418,10 @@ pub struct Connection {
     amministratore_scelto: bool,
     // Remotek: il cliente ha chiuso dal CM (src/remotek/vista_cm.rs, `scheda_resta`).
     chiusa_dal_cm: bool,
+    // Remotek (ADR-0039, fase B): lo schermo dell'agente autorizzato (src/remotek/schermo.rs).
+    schermo: Option<crate::remotek::schermo::SchermoPc>,
+    // Remotek (ADR-0039, fase B): il primo login della connessione portava un lasciapassare.
+    lasciapassare_al_primo_login: bool,
 }
 
 impl ConnInner {
@@ -609,6 +613,8 @@ impl Connection {
             script_mostrato: None,
             amministratore_scelto: false,
             chiusa_dal_cm: false,
+            schermo: None,
+            lasciapassare_al_primo_login: false,
             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
             conn_audit_two_factor: ConnAuditTwoFactor::None,
         };
@@ -1105,6 +1111,12 @@ impl Connection {
                             conn.on_close("auto disconnect", true).await;
                             break;
                         }
+                    }
+                    // Remotek (ADR-0039, fase B): lo schermo dell'agente finisce con la sua durata.
+                    if conn.schermo.as_ref().is_some_and(|s| s.scaduto(std::time::Instant::now())) {
+                        conn.send_close_reason_no_retry(crate::remotek::schermo::MOTIVO_DURATA).await;
+                        conn.on_close(crate::remotek::schermo::MOTIVO_DURATA, false).await;
+                        break;
                     }
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                     if let Some(t) = conn.trascrizione.as_mut() {
@@ -1706,6 +1718,8 @@ impl Connection {
             return false;
         }
         self.authorized = true;
+        // Remotek (ADR-0039, fase B): la durata dello schermo dell'agente si conta da qui.
+        self.schermo = crate::remotek::schermo::del_lasciapassare(self.lasciapassare.as_ref());
         let (conn_type, auth_conn_type) = if self.file_transfer.is_some() {
             (1, AuthConnType::FileTransfer)
         } else if self.port_forward_socket.is_some() {
@@ -2706,6 +2720,11 @@ impl Connection {
             // Remotek (ADR-0028): il lasciapassare esce dal login prima di ogni altro uso.
             let lasciapassare = crate::remotek::lasciapassare::togli(&mut lr);
             let primo_login = self.login_scope.is_none();
+            // Remotek (ADR-0039, fase B): se il login porta un lasciapassare, prima di ogni scarto.
+            let con_lasciapassare = lasciapassare.is_some();
+            if primo_login {
+                self.lasciapassare_al_primo_login = con_lasciapassare;
+            }
             if !self.check_login_scope(&lr).await {
                 return false;
             }
@@ -2816,6 +2835,26 @@ impl Connection {
                     }
                 }
                 _ => {
+                    // Remotek (ADR-0039, fase B): un login ripetuto con un lasciapassare, nel primo
+                    // o in questo, si rifiuta; col lasciapassare lo schermo dell'agente, o il
+                    // rifiuto; senza, il controllo di upstream.
+                    if crate::remotek::schermo::rifiuta_login_ripetuto(primo_login, self.lasciapassare_al_primo_login, con_lasciapassare) {
+                        log::warn!("login di controllo ripetuto con un lasciapassare: rifiutato (controllante {})", lr.my_id);
+                        self.send_login_error(crate::remotek::schermo::RIFIUTO_LOGIN).await;
+                        sleep(1.).await;
+                        return false;
+                    }
+                    match crate::remotek::schermo::login_controllo(lasciapassare, |l| {
+                        crate::remotek::lasciapassare::verifica_login(l, &self.lr.my_id)
+                    }) {
+                        crate::remotek::schermo::LoginControllo::Schermo(v) => self.lasciapassare = Some(v),
+                        crate::remotek::schermo::LoginControllo::Rifiuto => {
+                            self.send_login_error(crate::remotek::schermo::RIFIUTO_LOGIN).await;
+                            sleep(1.).await;
+                            return false;
+                        }
+                        crate::remotek::schermo::LoginControllo::Normale => {}
+                    }
                     if !self.check_privacy_mode_on().await {
                         return false;
                     }
@@ -3146,6 +3185,8 @@ impl Connection {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
+                    // Remotek (ADR-0039, fase B): i conti della riga finale dello schermo.
+                    crate::remotek::schermo::conta(self.peer_keyboard_enabled(), &mut self.schermo);
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     if let Err(e) = call_main_service_pointer_input("mouse", me.mask, me.x, me.y) {
                         log::debug!("call_main_service_pointer_input fail:{}", e);
@@ -3185,6 +3226,8 @@ impl Connection {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
+                    // Remotek (ADR-0039, fase B): i conti della riga finale dello schermo.
+                    crate::remotek::schermo::conta(self.peer_keyboard_enabled(), &mut self.schermo);
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     if let Err(e) = match pde.union {
                         Some(pointer_device_event::Union::TouchEvent(touch)) => match touch.union {
@@ -3282,6 +3325,8 @@ impl Connection {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
+                    // Remotek (ADR-0039, fase B): i conti della riga finale dello schermo.
+                    crate::remotek::schermo::conta(self.peer_keyboard_enabled(), &mut self.schermo);
                     if self.peer_keyboard_enabled() {
                         if is_enter(&me) {
                             CLICK_TIME.store(get_time(), Ordering::SeqCst);
@@ -5157,6 +5202,8 @@ impl Connection {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        // Remotek (ADR-0039, fase B): la riga finale dello schermo dell'agente.
+        crate::remotek::schermo::registra_fine(self.schermo.as_ref(), &self.lr.my_id, reason);
         if lock && self.lock_after_session_end && self.keyboard {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             lock_screen().await;

@@ -71,11 +71,20 @@ const USO: &str = "uso:
                                messaggio del PC; con un PC del remotek-1.4.9-9 il tunnel
                                cade dopo 10 secondi senza traffico (il segno di vita):
                                CLI e PC vanno aggiornati insieme
-  remotek-cli schermo <ID> --socket <percorso> --registro <cartella> --ammessi <file> [--relay] [--attesa <secondi>]
-                               (ADR-0039, fase A; solo Linux e Unix, su Windows esce con 2)
-                               sessione di controllo normale col PC, senza appunti, file, audio,
-                               privacy e registrazione; il cliente deve accettare (attesa di
-                               default 120 s); solo verso un ID scritto nel file --ammessi (un ID
+  remotek-cli schermo <ID> --socket <percorso> --registro <cartella> --ammessi <file> [--durata <secondi>] [--relay] [--attesa <secondi>]
+                               (ADR-0039; solo Linux e Unix, su Windows esce con 2)
+                               sessione di controllo col PC, senza appunti, file, audio,
+                               privacy e registrazione; chiede all'API un lasciapassare di
+                               schermo da utente (durata da 60 a 28800 secondi, 3600 senza
+                               --durata; se l'API lo rifiuta esce con 1 prima di collegarsi,
+                               col messaggio dell'API) e lo mette nel login (fase B): il
+                               cliente vede che e' l'agente AI e per quanti minuti, e deve
+                               accettare (attesa di default 120 s); il PC chiude la sessione
+                               alla fine della durata; un PC che non dichiara lo schermo
+                               dell'agente (fino al remotek-1.4.9-14) ignora il lasciapassare e
+                               mostra la richiesta di un tecnico qualunque: il CLI prosegue
+                               come in fase A e lo scrive su stderr e in stato;
+                               solo verso un ID scritto nel file --ammessi (un ID
                                per riga, righe vuote e # ignorate); il pilota parla dal socket
                                Unix (creato 0600, mai su un percorso che esiste, in una cartella
                                dell'utente non scrivibile da altri; un pilota alla volta), una
@@ -83,7 +92,9 @@ const USO: &str = "uso:
                                false, \"errore\" con codice e testo; righe fino a 64 KiB:
                                  {\"cmd\":\"stato\"}    collegato, diretta o relay, monitor, ultimo
                                                     fotogramma, pausa, fermo, ripresa_fra_ms,
-                                                    ripreso_da (conto, persona, pilota)
+                                                    ripreso_da (conto, persona, pilota), fase
+                                                    (A, B o null prima del collegamento),
+                                                    secondi_rimasti (fase B, dal collegamento)
                                  {\"cmd\":\"osserva\"}  l'ultimo fotogramma, lato lungo al massimo
                                                     1280 px, in un file PNG nuovo del registro
                                  {\"cmd\":\"zoom\",\"fotogramma\":N,\"x\":..,\"y\":..,\"w\":..,\"h\":..}
@@ -115,7 +126,8 @@ const USO: &str = "uso:
                                del testo); non si ricollega; esce con 0 se chiude il
                                pilota (o SIGINT, SIGTERM), 1 per errori di rete o dell'API e se il
                                cliente non accetta, 2 per argomenti, elenco, socket o registro
-                               sbagliati, 3 se la sessione cade dopo il collegamento
+                               sbagliati, 3 se la sessione cade dopo il collegamento, 4 se il
+                               PC la chiude alla fine della durata
 terminal, exec e tunnel provano prima la connessione diretta col PC; se si apre ma il PC
 non risponde, riprovano una volta dal relay del server e lo dicono su stderr; con --relay
 vanno subito dal relay (per i PC dietro reti dove la diretta non passa)
@@ -170,6 +182,7 @@ enum Comando {
         socket: std::path::PathBuf,
         registro: std::path::PathBuf,
         ammessi: std::path::PathBuf,
+        durata: Option<u32>,
         relay: bool,
         attesa: u64,
     },
@@ -215,10 +228,10 @@ fn leggi_tunnel(id: &str, resto: &[&str]) -> Result<Comando, String> {
     })
 }
 
-/// `schermo <ID> --socket <p> --registro <c> --ammessi <f> [--relay] [--attesa <s>]`.
+/// `schermo <ID> --socket <p> --registro <c> --ammessi <f> [--durata <s>] [--relay] [--attesa <s>]`.
 fn leggi_schermo(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
     controlla_id(id)?;
-    let (mut socket, mut registro, mut ammessi) = (None, None, None);
+    let (mut socket, mut registro, mut ammessi, mut durata) = (None, None, None, None);
     let (mut relay, mut attesa) = (false, 120u64);
     let mut resto = opzioni.iter();
     while let Some(opzione) = resto.next() {
@@ -235,6 +248,7 @@ fn leggi_schermo(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
             "--socket" if socket.is_none() => socket = percorso,
             "--registro" if registro.is_none() => registro = percorso,
             "--ammessi" if ammessi.is_none() => ammessi = percorso,
+            "--durata" if durata.is_none() => durata = Some(tunnel::leggi_durata(valore)?),
             "--attesa" => {
                 attesa = valore
                     .parse::<u32>()
@@ -252,6 +266,7 @@ fn leggi_schermo(id: &str, opzioni: &[&str]) -> Result<Comando, String> {
             socket,
             registro,
             ammessi,
+            durata,
             relay,
             attesa,
         }),
@@ -501,6 +516,7 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
             socket,
             registro,
             ammessi,
+            durata,
             relay,
             attesa,
         }) => {
@@ -512,6 +528,7 @@ fn avvia(argomenti: impl Iterator<Item = std::ffi::OsString>) -> i32 {
                 relay,
                 attesa,
                 || account::whoami().and_then(|_| nel_runtime(account::verifica_accesso())),
+                || nel_runtime(account::lasciapassare_schermo(&id, durata)),
             )
         }
         #[cfg(not(unix))]
@@ -855,6 +872,7 @@ mod tests {
             socket: "/run/user/1000/p.sock".into(),
             registro: "reg".into(),
             ammessi: "ammessi.txt".into(),
+            durata: None,
             relay,
             attesa,
         };
@@ -872,6 +890,20 @@ mod tests {
         let mut piu = base.to_vec();
         piu.extend(["--relay", "--attesa", "30"]);
         assert_eq!(leggi(&piu), Ok(s(true, 30)));
+        let mut con_durata = base.to_vec();
+        con_durata.extend(["--durata", "600"]);
+        assert_eq!(
+            leggi(&con_durata),
+            Ok(Comando::Schermo {
+                id: "123456789".into(),
+                socket: "/run/user/1000/p.sock".into(),
+                registro: "reg".into(),
+                ammessi: "ammessi.txt".into(),
+                durata: Some(600),
+                relay: false,
+                attesa: 120,
+            })
+        );
         for togli in [2, 4, 6] {
             let mut meno = base.to_vec();
             meno.drain(togli..togli + 2);
@@ -882,6 +914,10 @@ mod tests {
             &["--attesa", "0"],
             &["--attesa"],
             &["--ammessi", ""],
+            &["--durata", "59"],
+            &["--durata", "28801"],
+            &["--durata", "600", "--durata", "600"],
+            &["--durata"],
             &["--amministratore"],
             &["--relay=si"],
             &["segreta"],

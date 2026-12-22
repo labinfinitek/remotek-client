@@ -1105,7 +1105,11 @@ impl Connection {
                     match data {
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
                         ipc::Data::PrinterData(data) => {
-                            if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
+                            // Remotek (ADR-0039, fase B): verso lo schermo dell'agente niente stampa remota,
+                            // ne' il lavoro ne' l'avviso (schermo::stampa_ammessa).
+                            if !crate::remotek::schermo::stampa_ammessa(conn.schermo.is_some()) {
+                                log::warn!("stampa remota verso lo schermo dell'agente: scartata");
+                            } else if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
                                 conn.send_printer_request(data).await;
                             } else {
                                 conn.send_remote_printing_disallowed().await;

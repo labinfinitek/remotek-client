@@ -3019,7 +3019,8 @@ fi
 # il terminale scarta il lasciapassare di schermo. Dalla MR 2: dal
 # controllante e dai servizi solo cio' che e' elencato, le opzioni filtrate, i
 # permessi spenti che il CM non riaccende, l'input che passa da leggi_blocco e
-# le richieste remotek.* col loro ramo, separato da quelli di upstream.
+# le richieste remotek.* col loro ramo, separato da quelli di upstream; dalla
+# MR 2 dell'elenco, niente stampa remota verso lo schermo (stampa_ammessa).
 esito_schermo=$(python3 - <<'PY'
 import re
 def codice(f):
@@ -3061,6 +3062,10 @@ if not re.search(r"#\[cfg\(target_os = \"windows\"\)\]\s*return Ok\(super::blocc
     guai.append("src/remotek/schermo.rs: leggi_blocco su Windows non passa da blocco::leggi e blocco::bloccato (illeggibile = bloccato)")
 if len(re.findall(r"Some\(misc::Union::PluginRequest\(p\)\) if crate::remotek::richieste::nostra\(&p\.id\) =>", c)) != 1 or len(re.findall(r"Some\(misc::Union::PluginRequest\(p\)\) if crate::remotek::richieste::nostra\(&p\.id\) =>", codice("src/client/io_loop.rs"))) != 1:
     guai.append("%s: le richieste remotek.* non hanno il loro ramo separato (connection.rs, io_loop.rs)" % C)
+# La stampa remota (ramo cfg Windows + flutter, non compilato dalla CI):
+# verso lo schermo dell'agente non parte ne' il lavoro ne' l'avviso.
+if not re.search(r"ipc::Data::PrinterData\(data\) => \{\s*if !crate::remotek::schermo::stampa_ammessa\(conn\.schermo\.is_some\(\)\) \{\s*log::warn!\([^;]*\);\s*\} else if Self::permission\(keys::OPTION_ENABLE_REMOTE_PRINTER", c) or not re.search(r"pub fn stampa_ammessa\(schermo: bool\) -> bool \{\s*!schermo\s*\}", S2):
+    guai.append("%s: la stampa remota (PrinterData) non passa da schermo::stampa_ammessa" % C)
 S = "src/remotek/scelta_terminale.rs"
 s = codice(S).split("#[cfg(test)]")[0]
 m = re.search(r"pub fn testo_schermo\(.*?\n\}\n", s, re.S)

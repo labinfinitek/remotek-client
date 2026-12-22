@@ -324,6 +324,16 @@ pub fn uscita_ammessa(msg: &Message) -> bool {
     }
 }
 
+/// La stampa remota (`ipc::Data::PrinterData` in src/server/connection.rs):
+/// verso lo schermo dell'agente non parte niente, ne' il lavoro di stampa (un
+/// `FileAction`) ne' l'avviso che la stampa non e' permessa (un
+/// `MessageBox`), che [`uscita_ammessa`] escluderebbe comunque; senza schermo
+/// come upstream. Oggi la stampa remota e' spenta
+/// (`stampante::servizio()`), ma il filtro non dipende da questo.
+pub fn stampa_ammessa(schermo: bool) -> bool {
+    !schermo
+}
+
 /// Le opzioni dello schermo dell'agente: qualita' del video, decodifiche,
 /// cursore e tastiera come le chiede il controllante; audio e appunti solo
 /// spenti; file, modalita' privacy, blocco dell'input e blocco a fine
@@ -621,10 +631,17 @@ mod tests {
         appunti.set_multi_clipboards(Default::default());
         let mut file = Message::new();
         file.set_cliprdr(Default::default());
+        // La stampa remota: il lavoro e l'avviso.
+        let mut stampa = Message::new();
+        stampa.set_file_action(Default::default());
+        let mut avviso = Message::new();
+        avviso.set_message_box(Default::default());
         for m in [
             audio,
             appunti,
             file,
+            stampa,
+            avviso,
             misc(|m| m.set_audio_format(Default::default())),
             misc(|m| m.set_back_notification(Default::default())),
             misc(|m| m.set_uac(true)),
@@ -632,6 +649,12 @@ mod tests {
         ] {
             assert!(!uscita_ammessa(&m), "{m:?}");
         }
+    }
+
+    #[test]
+    fn verso_lo_schermo_niente_stampa_remota() {
+        assert!(!stampa_ammessa(true));
+        assert!(stampa_ammessa(false));
     }
 
     #[test]

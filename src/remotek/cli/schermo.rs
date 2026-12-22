@@ -5,6 +5,8 @@
 //! (src/remotek/schermo.rs). Un PC che non lo dichiara ignora il
 //! lasciapassare e la sessione e' quella della fase A, accettata dal cliente
 //! come per un tecnico. Il pilota parla col CLI da un socket Unix (`pilota`).
+//! In fase B il PC dice quando scarta mouse e tastiera (schermata di blocco,
+//! desktop sicuro): `agisci` risponde `input_bloccato` senza fare niente.
 //!
 //! Qui la parte che non dipende dal sistema: i fotogrammi che arrivano dal
 //! thread del video, la riduzione per il pilota e il ritaglio.
@@ -530,6 +532,9 @@ pub(super) struct Vista {
     pub(super) fase_b: Option<bool>,
     /// In fase B, quando il PC chiude la sessione (dal collegamento).
     scadenza: Option<Instant>,
+    /// Il PC scarta mouse e tastiera (schermata di blocco, prima
+    /// dell'accesso, desktop sicuro): `remotek.schermo` dal PC.
+    pub(super) input_bloccato: bool,
 }
 
 impl Vista {

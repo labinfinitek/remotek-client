@@ -79,8 +79,12 @@ const USO: &str = "uso:
                                --durata; se l'API lo rifiuta esce con 1 prima di collegarsi,
                                col messaggio dell'API) e lo mette nel login (fase B): il
                                cliente vede che e' l'agente AI e per quanti minuti, e deve
-                               accettare (attesa di default 120 s); il PC chiude la sessione
-                               alla fine della durata; un PC che non dichiara lo schermo
+                               accettare (attesa di default 120 s), tranne sul server non
+                               presidiato che elenca schermo; il PC chiude la sessione alla
+                               fine della durata, non manda ne' accetta appunti, file, audio,
+                               privacy, riavvio, registrazione, e scarta mouse e tastiera alla
+                               schermata di blocco, prima dell'accesso e sul desktop sicuro
+                               (UAC), e lo dice al CLI; un PC che non dichiara lo schermo
                                dell'agente (fino al remotek-1.4.9-14) ignora il lasciapassare e
                                mostra la richiesta di un tecnico qualunque: il CLI prosegue
                                come in fase A e lo scrive su stderr e in stato;
@@ -94,7 +98,8 @@ const USO: &str = "uso:
                                                     fotogramma, pausa, fermo, ripresa_fra_ms,
                                                     ripreso_da (conto, persona, pilota), fase
                                                     (A, B o null prima del collegamento),
-                                                    secondi_rimasti (fase B, dal collegamento)
+                                                    secondi_rimasti (fase B, dal collegamento),
+                                                    input_bloccato (il PC scarta mouse e tastiera)
                                  {\"cmd\":\"osserva\"}  l'ultimo fotogramma, lato lungo al massimo
                                                     1280 px, in un file PNG nuovo del registro
                                  {\"cmd\":\"zoom\",\"fotogramma\":N,\"x\":..,\"y\":..,\"w\":..,\"h\":..}
@@ -117,7 +122,9 @@ const USO: &str = "uso:
                                                     azione: nessun_elenco, elenco_vecchio (dopo un
                                                     agisci che ha cambiato lo schermo),
                                                     fotogramma_diverso, elemento_sconosciuto,
-                                                    elemento_disabilitato, fuori_monitor
+                                                    elemento_disabilitato, fuori_monitor;
+                                                    con l'input bloccato risponde input_bloccato
+                                                    senza fare niente
                                  {\"cmd\":\"elementi\"} l'elenco UI Automation della finestra in
                                                     primo piano chiesto al PC (Windows; attesa 3 s):
                                                     finestra, elementi (i, padre, tipo, nome, id,

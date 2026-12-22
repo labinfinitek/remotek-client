@@ -322,6 +322,25 @@ impl InvokeUiSession for Gestore {
     fn job_error(&self, _: i32, _: String, _: i32) {}
     fn job_done(&self, _: i32, _: i32) {}
     fn clear_all_jobs(&self) {}
+    fn remotek_richiesta(&self, id: &str, contenuto: &[u8]) {
+        // Con schermo: il PC dice se scarta mouse e tastiera (fase B).
+        match crate::remotek::richieste::dal_pc(id, contenuto) {
+            crate::remotek::richieste::DalPc::Input(bloccato) => {
+                if let Some(occhi) = &self.schermo {
+                    occhi.vista().input_bloccato = bloccato;
+                    let verbo = if bloccato {
+                        "scarta"
+                    } else {
+                        "accetta di nuovo"
+                    };
+                    eprintln!("remotek-cli: il PC {verbo} mouse e tastiera");
+                }
+            }
+            crate::remotek::richieste::DalPc::Scartata => {
+                eprintln!("remotek-cli: richiesta {id} dal PC non riconosciuta: scartata");
+            }
+        }
+    }
     fn new_message(&self, testo: String) {
         // Con schermo: la persona al PC ferma o fa ripartire l'agente.
         if let Some(occhi) = &self.schermo {
@@ -1342,6 +1361,48 @@ mod tests {
         let pf = lr.port_forward();
         assert!(lr.has_port_forward() && pf.host.is_empty() && pf.port == 0);
         assert!(crate::remotek::tunnel::forma_del_tunnel(&pf.host, pf.port));
+    }
+
+    #[test]
+    fn lo_stato_dell_input_dal_pc_va_agli_occhi() {
+        let occhi = Arc::new(super::super::schermo::Occhi::default());
+        let g = Gestore {
+            schermo: Some(occhi.clone()),
+            ..Default::default()
+        };
+        let richiesta = |bloccato| {
+            let m = crate::remotek::richieste::stato_input(bloccato);
+            let p = m.misc().plugin_request().clone();
+            (p.id, p.content.to_vec())
+        };
+        let (id, contenuto) = richiesta(true);
+        g.remotek_richiesta(&id, &contenuto);
+        assert!(occhi.vista().input_bloccato);
+        // Un id nostro sconosciuto non cambia niente.
+        g.remotek_richiesta("remotek.altro", br#"{"v":1,"input":"libero"}"#);
+        assert!(occhi.vista().input_bloccato);
+        let (id, contenuto) = richiesta(false);
+        g.remotek_richiesta(&id, &contenuto);
+        assert!(!occhi.vista().input_bloccato);
+        // Senza schermo (terminale, tunnel) non succede niente.
+        Gestore::default().remotek_richiesta(&id, &contenuto);
+    }
+
+    #[test]
+    fn login_dello_schermo_col_lasciapassare_solo_in_os_login_password() {
+        // Come cli/schermo/pilota.rs: la sessione di controllo, senza union.
+        let (lr, del_tunnel) = login_mandato_per("pay.firma", ConnType::DEFAULT_CONN, None);
+        assert!(!del_tunnel);
+        assert!(lr.password.is_empty() && lr.union.is_none());
+        let os = lr.os_login.as_ref().unwrap();
+        assert_eq!(
+            (os.username.as_str(), os.password.as_str()),
+            ("", "pay.firma")
+        );
+        // Senza lasciapassare, il controllo di sempre: niente in os_login.
+        let (lr, _) = login_mandato_per("", ConnType::DEFAULT_CONN, None);
+        let os = lr.os_login.as_ref();
+        assert!(os.map_or(true, |o| o.username.is_empty() && o.password.is_empty()));
     }
 
     #[test]

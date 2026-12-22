@@ -2,6 +2,7 @@
 
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod cli;
+pub mod blocco;
 pub mod destinazioni;
 pub mod dichiarazione;
 pub mod elementi;
@@ -11,6 +12,7 @@ pub mod firma;
 pub mod lasciapassare;
 pub mod non_presidiato;
 pub mod reinstallazione;
+pub mod richieste;
 pub mod scelta_terminale;
 pub mod schermo;
 pub mod script_al_login;

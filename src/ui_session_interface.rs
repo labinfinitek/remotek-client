@@ -1746,6 +1746,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn printer_request(&self, id: i32, path: String);
     fn handle_screenshot_resp(&self, sid: String, msg: String);
     fn handle_terminal_response(&self, response: TerminalResponse);
+    // Remotek (ADR-0039, fase B): una richiesta nostra dal PC (src/remotek/richieste.rs);
+    // la usa solo remotek-cli.
+    fn remotek_richiesta(&self, _id: &str, _contenuto: &[u8]) {}
 }
 
 impl<T: InvokeUiSession> Deref for Session<T> {

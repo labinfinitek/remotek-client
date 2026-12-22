@@ -1984,6 +1984,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             );
                         }
                     }
+                    // Remotek (ADR-0039, fase B): le richieste nostre, smistate per id; il resto come oggi.
+                    Some(misc::Union::PluginRequest(p)) if crate::remotek::richieste::nostra(&p.id) => {
+                        self.handler.remotek_richiesta(&p.id, &p.content);
+                    }
                     #[cfg(all(feature = "flutter", feature = "plugin_framework"))]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::PluginRequest(p)) => {

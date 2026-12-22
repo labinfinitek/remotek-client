@@ -109,7 +109,28 @@ const USO: &str = "uso:
                                                     ogni azione col mouse confronta la zona di
                                                     32x32 px fra N e l'ultimo fotogramma
                                                     (zona_cambiata: si ferma li'); dopo ogni azione
-                                                    un esito: quiete, nessun_cambiamento, tetto
+                                                    un esito: quiete, nessun_cambiamento, tetto;
+                                                    clic, doppio, destro e rotella accettano
+                                                    \"elemento\":N (dell'ultimo elenco, col suo
+                                                    fotogramma) al posto di x e y, mai insieme:
+                                                    il centro del rettangolo; errori prima di ogni
+                                                    azione: nessun_elenco, elenco_vecchio (dopo un
+                                                    agisci che ha cambiato lo schermo),
+                                                    fotogramma_diverso, elemento_sconosciuto,
+                                                    elemento_disabilitato, fuori_monitor
+                                 {\"cmd\":\"elementi\"} l'elenco UI Automation della finestra in
+                                                    primo piano chiesto al PC (Windows; attesa 3 s):
+                                                    finestra, elementi (i, padre, tipo, nome, id,
+                                                    r in pixel del PC, r_img nell'immagine ridotta
+                                                    del fotogramma consegnato, abilitato, focus,
+                                                    valore, selezionato, spuntato, password; mai il
+                                                    valore di un campo password), tagliato (al
+                                                    massimo 600 elementi, 30 livelli, 256 KiB);
+                                                    salvato in un file JSON del registro; errori
+                                                    non_disponibile (in questa versione sempre),
+                                                    tempo_scaduto, risposta_non_valida, occupato,
+                                                    schermo_bloccato, nessuna_finestra e gli altri
+                                                    del PC
                                  {\"cmd\":\"riprendi\"} toglie la pausa (non il fermo: fermo_persona)
                                  {\"cmd\":\"chiudi\"}   chiude la sessione
                                se il cursore del PC si muove senza input del CLI da 500 ms (una

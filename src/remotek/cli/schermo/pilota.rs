@@ -3,6 +3,7 @@
 //! risposta, sempre con `"ok"`.
 
 use super::super::terminale::{con_sessione, Evento};
+use super::elenco::{Elenchi, Elenco, SenzaElenchi, Spazio, ATTESA_ELENCO};
 use super::{
     al_vero, misure_ridotte, rettangolo_al_vero, scala, zona_cambiata, Attesa, Fotogramma, Occhi,
     OGNI_MINIATURA,
@@ -12,6 +13,7 @@ use crate::common::input::{
     MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MOVE, MOUSE_TYPE_UP,
     MOUSE_TYPE_WHEEL,
 };
+use crate::remotek::elementi;
 use crate::ui_session_interface::Session;
 use hbb_common::{
     config::{keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING, LocalConfig},
@@ -193,6 +195,27 @@ impl Registro {
         scritto.map_err(|e| format!("immagine {}: {e}", file.display()))?;
         Ok(file)
     }
+
+    /// L'elenco consegnato in un file nuovo (JSON, 0600).
+    fn salva_elenco(&mut self, elenco: &Value, numero: u64) -> Result<PathBuf, String> {
+        self.consegne += 1;
+        let file = self
+            .cartella
+            .join(format!("{:06}-f{numero}-elementi.json", self.consegne));
+        let scritto = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|f| {
+                let mut w = BufWriter::new(f);
+                serde_json::to_writer(&mut w, elenco).map_err(|e| e.to_string())?;
+                w.flush().map_err(|e| e.to_string())
+            });
+        scritto.map_err(|e| format!("elenco {}: {e}", file.display()))?;
+        Ok(file)
+    }
 }
 
 /// Una riga letta dal pilota.
@@ -264,6 +287,7 @@ pub(in crate::remotek::cli) enum Richiesta {
         fotogramma: u64,
         azioni: Vec<Azione>,
     },
+    Elementi,
     Riprendi,
     Chiudi,
 }
@@ -275,6 +299,7 @@ impl Richiesta {
             Richiesta::Osserva => "osserva",
             Richiesta::Zoom { .. } => "zoom",
             Richiesta::Agisci { .. } => "agisci",
+            Richiesta::Elementi => "elementi",
             Richiesta::Riprendi => "riprendi",
             Richiesta::Chiudi => "chiudi",
         }
@@ -295,16 +320,16 @@ impl Richiesta {
 #[serde(tag = "tipo", rename_all = "lowercase")]
 pub(in crate::remotek::cli) enum Azione {
     Clic {
-        x: f64,
-        y: f64,
+        #[serde(flatten)]
+        dove: Dove,
     },
     Doppio {
-        x: f64,
-        y: f64,
+        #[serde(flatten)]
+        dove: Dove,
     },
     Destro {
-        x: f64,
-        y: f64,
+        #[serde(flatten)]
+        dove: Dove,
     },
     Trascina {
         da: [f64; 2],
@@ -319,11 +344,23 @@ pub(in crate::remotek::cli) enum Azione {
         modificatori: Vec<String>,
     },
     Rotella {
-        x: f64,
-        y: f64,
+        #[serde(flatten)]
+        dove: Dove,
         verso: Verso,
         passi: u32,
     },
+}
+
+/// Dove va un clic o la rotella: un punto dell'immagine ridotta (`x` e `y`)
+/// o un elemento dell'ultimo elenco (`elemento`), mai tutti e due.
+#[derive(Debug, PartialEq, Deserialize)]
+pub(in crate::remotek::cli) struct Dove {
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    elemento: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -346,15 +383,23 @@ impl Azione {
         }
     }
 
-    /// I punti (immagine ridotta) dell'azione: il primo e' quello della zona.
+    /// Dove va un clic o la rotella.
+    fn dove(&self) -> Option<&Dove> {
+        match self {
+            Azione::Clic { dove }
+            | Azione::Doppio { dove }
+            | Azione::Destro { dove }
+            | Azione::Rotella { dove, .. } => Some(dove),
+            Azione::Trascina { .. } | Azione::Scrivi { .. } | Azione::Tasto { .. } => None,
+        }
+    }
+
+    /// I punti (immagine ridotta) di un trascinamento: il primo e' quello
+    /// della zona.
     fn punti(&self) -> Vec<(f64, f64)> {
         match self {
-            Azione::Clic { x, y }
-            | Azione::Doppio { x, y }
-            | Azione::Destro { x, y }
-            | Azione::Rotella { x, y, .. } => vec![(*x, *y)],
             Azione::Trascina { da, a } => vec![(da[0], da[1]), (a[0], a[1])],
-            Azione::Scrivi { .. } | Azione::Tasto { .. } => Vec::new(),
+            _ => Vec::new(),
         }
     }
 }
@@ -465,6 +510,13 @@ pub(in crate::remotek::cli) struct Pilota {
     pub(in crate::remotek::cli) fine: Sender<Evento>,
     pub(in crate::remotek::cli) mani: Box<dyn Mani>,
     pub(in crate::remotek::cli) orologio: Box<dyn Orologio>,
+    pub(in crate::remotek::cli) elenchi: Box<dyn Elenchi>,
+    /// L'ultimo elenco consegnato, per le azioni su un elemento.
+    elenco: Option<Elenco>,
+    /// Il numero (`n`) dell'ultima richiesta di elenco.
+    richieste_elenco: u64,
+    /// I campi in piu' della riga del registro del comando (con elementi).
+    in_piu: Option<Value>,
 }
 
 impl Pilota {
@@ -499,11 +551,14 @@ impl Pilota {
             }
             Err(e) => (None, None, Err(e)),
         };
-        let riga = json!({
+        let mut riga = json!({
             "comando": comando,
             "fotogramma": numero,
             "esito": esito.as_ref().map_or_else(|e| e.codice, |_| "ok"),
         });
+        if let (Some(r), Some(Value::Object(piu))) = (riga.as_object_mut(), self.in_piu.take()) {
+            r.extend(piu);
+        }
         let esito = self
             .registro
             .scrivi(riga)
@@ -602,7 +657,16 @@ impl Pilota {
                     "altezza": r.h,
                 }))
             }
-            Richiesta::Agisci { fotogramma, azioni } => self.agisci(fotogramma, &azioni),
+            Richiesta::Agisci { fotogramma, azioni } => {
+                let esito = self.agisci(fotogramma, &azioni);
+                if schermo_cambiato(&esito) {
+                    if let Some(e) = &mut self.elenco {
+                        e.vecchio = true;
+                    }
+                }
+                esito
+            }
+            Richiesta::Elementi => self.elementi(),
             Richiesta::Riprendi => {
                 let ora = self.orologio.adesso();
                 let mut v = self.occhi.vista();
@@ -636,6 +700,146 @@ impl Pilota {
         Some(((px as usize, py as usize), pc))
     }
 
+    /// Dove sta il fotogramma `f` sul PC.
+    fn spazio(&self, f: &Fotogramma) -> Spazio {
+        let v = self.occhi.vista();
+        Spazio::nuovo(v.monitor.get(f.monitor), f.w as u32, f.h as u32)
+    }
+
+    /// Il punto di un clic o della rotella in pixel veri e sul PC.
+    fn bersaglio(
+        &self,
+        f: &Fotogramma,
+        dove: &Dove,
+    ) -> Result<((usize, usize), (i32, i32)), Errore> {
+        match (dove.x, dove.y, dove.elemento) {
+            (Some(x), Some(y), None) => self
+                .al_pc(f, (x, y))
+                .ok_or_else(|| errore("fuori_immagine", "punto fuori dall'immagine")),
+            (None, None, Some(n)) => self.sull_elemento(f, n),
+            _ => Err(errore(
+                "azione_non_valida",
+                "x e y oppure elemento, non tutti e due",
+            )),
+        }
+    }
+
+    /// Il centro dell'elemento `n` dell'ultimo elenco, se si puo' cliccare.
+    fn sull_elemento(
+        &self,
+        f: &Fotogramma,
+        n: u32,
+    ) -> Result<((usize, usize), (i32, i32)), Errore> {
+        let elenco = self
+            .elenco
+            .as_ref()
+            .ok_or_else(|| errore("nessun_elenco", "chiedi prima elementi"))?;
+        if elenco.vecchio {
+            return Err(errore(
+                "elenco_vecchio",
+                "lo schermo e' cambiato dopo l'elenco: chiedi elementi di nuovo",
+            ));
+        }
+        if elenco.fotogramma != f.numero {
+            return Err(errore(
+                "fotogramma_diverso",
+                format!("l'elenco va col fotogramma {}", elenco.fotogramma),
+            ));
+        }
+        let e = (n as usize)
+            .checked_sub(1)
+            .and_then(|k| elenco.elementi.get(k))
+            .ok_or_else(|| errore("elemento_sconosciuto", format!("nessun elemento {n}")))?;
+        if !e.abilitato {
+            return Err(errore(
+                "elemento_disabilitato",
+                format!("l'elemento {n} e' disabilitato"),
+            ));
+        }
+        self.spazio(f).centro(e.r).ok_or_else(|| {
+            errore(
+                "fuori_monitor",
+                format!("il centro dell'elemento {n} e' fuori dal monitor osservato"),
+            )
+        })
+    }
+
+    /// L'elenco della finestra in primo piano chiesto al PC, col fotogramma
+    /// consegnato al momento della risposta e `r_img` in quel fotogramma.
+    fn elementi(&mut self) -> Result<Value, Errore> {
+        self.elenco = None;
+        if self.occhi.vista().numero == 0 {
+            return Err(errore(
+                "nessun_fotogramma",
+                "nessun fotogramma arrivato dal PC",
+            ));
+        }
+        self.richieste_elenco += 1;
+        let n = self.richieste_elenco;
+        if !self.elenchi.chiedi(n) {
+            return Err(errore(
+                "non_disponibile",
+                "il PC non da' l'elenco degli elementi (serve Windows e una versione che lo dichiari)",
+            ));
+        }
+        let scadenza = Instant::now() + ATTESA_ELENCO;
+        let risposta = loop {
+            let resta = scadenza.saturating_duration_since(Instant::now());
+            let dati = match resta.is_zero() {
+                false => self.elenchi.risposta(resta),
+                true => None,
+            }
+            .ok_or_else(|| {
+                errore(
+                    "tempo_scaduto",
+                    format!("nessun elenco dal PC entro {} s", ATTESA_ELENCO.as_secs()),
+                )
+            })?;
+            let r = elementi::dal_pc(&dati).map_err(|e| errore("risposta_non_valida", e))?;
+            // Una risposta a una richiesta scaduta, arrivata tardi: si scarta.
+            if r.n == n {
+                break r;
+            }
+        };
+        let elenco = risposta.esito.map_err(|c| errore_del_pc(&c))?;
+        let f = self
+            .occhi
+            .consegna()
+            .ok_or_else(|| errore("nessun_fotogramma", "nessun fotogramma arrivato dal PC"))?;
+        let spazio = self.spazio(&f);
+        let mut lista = Vec::with_capacity(elenco.elementi.len());
+        for e in &elenco.elementi {
+            let mut v =
+                serde_json::to_value(e).map_err(|e| errore("errore_interno", e.to_string()))?;
+            if let Some(r) = spazio.r_img(e.r) {
+                v["r_img"] = json!(r);
+            }
+            lista.push(v);
+        }
+        let mut consegnato = json!({
+            "fotogramma": f.numero,
+            "finestra": elenco.finestra,
+            "tagliato": elenco.tagliato,
+            "elementi": lista,
+        });
+        let file = self
+            .registro
+            .salva_elenco(&consegnato, f.numero)
+            .map_err(|e| errore("registro", e))?;
+        consegnato["file"] = json!(file);
+        self.in_piu = Some(json!({
+            "elementi": elenco.elementi.len(),
+            "tagliato": elenco.tagliato,
+            "finestra": elenco.finestra,
+        }));
+        self.elenco = Some(Elenco {
+            fotogramma: f.numero,
+            elementi: elenco.elementi,
+            vecchio: false,
+        });
+        Ok(consegnato)
+    }
+
     /// Controlla tutte le azioni prima di farne una.
     fn prepara(&self, f: &Fotogramma, azione: &Azione) -> Result<Pronta, Errore> {
         match azione {
@@ -660,6 +864,11 @@ impl Pilota {
             zona: None,
             pc: Vec::new(),
         };
+        if let Some(dove) = azione.dove() {
+            let (vero, pc) = self.bersaglio(f, dove)?;
+            pronta.zona = Some(vero);
+            pronta.pc.push(pc);
+        }
         for punto in azione.punti() {
             let (vero, pc) = self
                 .al_pc(f, punto)
@@ -798,21 +1007,54 @@ impl Pilota {
             if let Azione::Scrivi { testo } = azione {
                 riga["lunghezza"] = testo.chars().count().into();
             }
-            self.registro
-                .scrivi(riga)
-                .map_err(|e| ferma("registro", &e, &esiti, n))?;
+            // L'esito prima del registro: un errore del registro dopo
+            // un'azione fatta lo riporta lo stesso (e l'elenco invecchia).
             esiti.push(json!({
                 "indice": i,
                 "tipo": azione.nome(),
                 "esito": esito.nome(),
                 "cambiato_ms": attesa.cambiato_dopo().map(|d| d.as_millis() as u64),
             }));
+            self.registro
+                .scrivi(riga)
+                .map_err(|e| ferma("registro", &e, &esiti, n))?;
         }
         Ok(json!({
             "fotogramma": numero,
             "esiti": esiti,
             "ultimo_fotogramma": self.occhi.vista().numero,
         }))
+    }
+}
+
+/// Un `agisci` ha cambiato lo schermo: un'azione con un esito diverso da
+/// `nessun_cambiamento`, o la zona cambiata prima di un'azione.
+fn schermo_cambiato(esito: &Result<Value, Errore>) -> bool {
+    let (esiti, zona) = match esito {
+        Ok(v) => (v.get("esiti"), false),
+        Err(e) => (e.dati.get("esiti"), e.codice == "zona_cambiata"),
+    };
+    zona || esiti
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|e| e["esito"] != "nessun_cambiamento"))
+}
+
+/// Gli errori che il PC puo' mandare; gli altri arrivano come `errore_pc`.
+const ERRORI_DEL_PC: [&str; 7] = [
+    "tempo_scaduto",
+    "occupato",
+    "schermo_bloccato",
+    "nessuna_finestra",
+    "finestra_illeggibile",
+    "non_disponibile",
+    "errore_interno",
+];
+
+/// L'errore del PC per il pilota.
+fn errore_del_pc(codice: &str) -> Errore {
+    match ERRORI_DEL_PC.iter().copied().find(|c| *c == codice) {
+        Some(c) => errore(c, format!("il PC risponde {c}")),
+        None => errore("errore_pc", format!("il PC risponde {codice}")),
     }
 }
 
@@ -1060,6 +1302,10 @@ pub(in crate::remotek::cli) fn schermo(
                     fine: fine.clone(),
                     mani: Box::new(session.clone()),
                     orologio: Box::new(OrologioVero(Instant::now())),
+                    elenchi: Box::new(SenzaElenchi),
+                    elenco: None,
+                    richieste_elenco: 0,
+                    in_piu: None,
                 };
                 ascolta(ascolto, Arc::new(Mutex::new(pilota)));
                 custode(occhi.clone(), Box::new(session.clone()), gemello);
@@ -1213,6 +1459,10 @@ mod tests {
             fine,
             mani: Box::new(mani.clone()),
             orologio: Box::new(OrologioFinto(Instant::now(), Mutex::new(Duration::ZERO))),
+            elenchi: Box::new(SenzaElenchi),
+            elenco: None,
+            richieste_elenco: 0,
+            in_piu: None,
         };
         (pilota, eventi, c, mani)
     }
@@ -1689,6 +1939,268 @@ mod tests {
         let ripresa =
             json!({"pausa": "ripresa", "da": "persona", "rinvii": 0, "messaggio": "ripartito"});
         assert!(righe.contains(&ripresa));
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    /// Il PC finto dell'elenco: se lo dichiara, le richieste viste e le
+    /// risposte da dare, in ordine.
+    #[derive(Clone, Default)]
+    struct ElenchiFinti(Arc<Mutex<(bool, Vec<u64>, std::collections::VecDeque<Vec<u8>>)>>);
+
+    impl Elenchi for ElenchiFinti {
+        fn chiedi(&self, n: u64) -> bool {
+            let mut s = self.0.lock().unwrap();
+            s.1.push(n);
+            s.0
+        }
+        fn risposta(&self, _: Duration) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().2.pop_front()
+        }
+    }
+
+    impl ElenchiFinti {
+        fn con(p: &mut Pilota, risposte: Vec<Vec<u8>>) -> Self {
+            let f = Self::default();
+            *f.0.lock().unwrap() = (true, Vec::new(), risposte.into());
+            p.elenchi = Box::new(f.clone());
+            f
+        }
+    }
+
+    /// L'elenco del PC per la richiesta `n` (il fotogramma e' il secondo
+    /// monitor, x da 1920): OK, Annulla disabilitato, la password, un testo
+    /// sul primo monitor.
+    fn elenco_del_pc(n: u64) -> Vec<u8> {
+        json!({"v": 1, "n": n, "finestra": {"titolo": "Accesso", "processo": "app.exe"}, "tagliato": false, "elementi": [
+            {"i": 1, "padre": 0, "tipo": "pulsante", "nome": "OK", "r": [2020, 200, 200, 50], "abilitato": true, "focus": false},
+            {"i": 2, "padre": 0, "tipo": "pulsante", "nome": "Annulla", "r": [2300, 200, 200, 50], "abilitato": false, "focus": false},
+            {"i": 3, "padre": 0, "tipo": "campo", "nome": "Password", "r": [2020, 400, 400, 30], "abilitato": true, "focus": true, "valore": "Segreta!123", "password": true},
+            {"i": 4, "padre": 0, "tipo": "testo", "nome": "Altro monitor", "r": [100, 100, 50, 20], "abilitato": true, "focus": false}
+        ]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn agisci_su(p: &mut Pilota, fotogramma: u64, azione: &str) -> Value {
+        chiedi(
+            p,
+            &format!(r#"{{"cmd":"agisci","fotogramma":{fotogramma},"azioni":[{azione}]}}"#),
+        )
+    }
+
+    #[test]
+    fn elementi_e_clic_su_un_elemento() {
+        let (mut p, c, mani) = con_fotogramma("elementi");
+        // Prima una risposta in ritardo a una richiesta vecchia: si scarta.
+        let pc = ElenchiFinti::con(&mut p, vec![elenco_del_pc(0), elenco_del_pc(1)]);
+        let r = chiedi(&mut p, r#"{"cmd":"elementi"}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(pc.0.lock().unwrap().1, [1]);
+        assert_eq!(
+            (&r["fotogramma"], &r["tagliato"]),
+            (&json!(1), &json!(false))
+        );
+        assert_eq!(r["finestra"]["processo"], "app.exe");
+        let el = r["elementi"].as_array().unwrap();
+        assert_eq!(el.len(), 4);
+        assert_eq!(el[0]["r_img"], json!([66, 133, 134, 34]));
+        assert!(el[3].get("r_img").is_none());
+        assert_eq!(
+            (&el[2]["password"], el[2].get("valore")),
+            (&json!(true), None)
+        );
+        assert!(!r.to_string().contains("Segreta"));
+        // Il registro: il file dell'elenco e la riga, senza la password.
+        let file = PathBuf::from(r["file"].as_str().unwrap());
+        assert_eq!(modo(&file), 0o600);
+        let salvato: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(salvato["elementi"], r["elementi"]);
+        let righe = fs::read_to_string(c.join(RIGHE_DEL_REGISTRO)).unwrap();
+        for testo in [&righe, &fs::read_to_string(&file).unwrap()] {
+            assert!(!testo.contains("Segreta"), "{testo}");
+        }
+        let riga: Value = serde_json::from_str(righe.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            [
+                &riga["comando"],
+                &riga["fotogramma"],
+                &riga["elementi"],
+                &riga["tagliato"],
+                &riga["finestra"]["titolo"]
+            ],
+            [
+                &json!("elementi"),
+                &json!(1),
+                &json!(4),
+                &json!(false),
+                &json!("Accesso")
+            ]
+        );
+        // Il clic nel centro dell'elemento 1: (2120, 225) sul PC.
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let sinistro = MOUSE_BUTTON_LEFT << 3;
+        assert_eq!(
+            *mani.0.lock().unwrap(),
+            [
+                format!("mouse {MOUSE_TYPE_MOVE} 2120 225"),
+                format!("mouse {} 2120 225", MOUSE_TYPE_DOWN | sinistro),
+                format!("mouse {} 2120 225", MOUSE_TYPE_UP | sinistro),
+            ]
+        );
+        // Errori chiari e nessuna azione, nemmeno la prima che andrebbe bene.
+        for (azione, codice) in [
+            (r#"{"tipo":"clic","elemento":2}"#, "elemento_disabilitato"),
+            (r#"{"tipo":"doppio","elemento":4}"#, "fuori_monitor"),
+            (r#"{"tipo":"destro","elemento":9}"#, "elemento_sconosciuto"),
+            (r#"{"tipo":"clic","elemento":0}"#, "elemento_sconosciuto"),
+            (
+                r#"{"tipo":"clic","x":1,"y":1,"elemento":1}"#,
+                "azione_non_valida",
+            ),
+            (r#"{"tipo":"clic","x":1}"#, "azione_non_valida"),
+            (
+                r#"{"tipo":"rotella","elemento":2,"verso":"su","passi":1}"#,
+                "elemento_disabilitato",
+            ),
+        ] {
+            let r = agisci_su(
+                &mut p,
+                1,
+                &format!(r#"{{"tipo":"clic","elemento":1}},{azione}"#),
+            );
+            assert_eq!(
+                (&r["errore"]["codice"], &r["indice"]),
+                (&json!(codice), &json!(1)),
+                "{azione}"
+            );
+        }
+        assert_eq!(mani.0.lock().unwrap().len(), 3);
+        let r = agisci_su(
+            &mut p,
+            1,
+            r#"{"tipo":"rotella","elemento":3,"verso":"giu","passi":1}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            mani.0.lock().unwrap()[3],
+            format!("mouse {MOUSE_TYPE_MOVE} 2220 415")
+        );
+        // Un altro fotogramma: l'elenco va col suo.
+        p.occhi.arrivato(1, &immagine(1920, 1080, 1));
+        assert_eq!(p.occhi.consegna().unwrap().numero, 2);
+        let r = agisci_su(&mut p, 2, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["errore"]["codice"], "fotogramma_diverso");
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn l_elenco_invecchia_quando_lo_schermo_cambia() {
+        let (mut p, c, mani) = con_fotogramma("elenco-vecchio");
+        ElenchiFinti::con(&mut p, vec![elenco_del_pc(1)]);
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"elementi"}"#)["ok"], true);
+        // Si apre una finestra sopra OK (pixel vero 200, 225): la zona cambia.
+        let mut img = immagine(1920, 1080, 1);
+        bianco(&mut img, 150, 180, 100);
+        p.occhi.arrivato(1, &img);
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["errore"]["codice"], "zona_cambiata", "{r}");
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["errore"]["codice"], "elenco_vecchio", "{r}");
+        assert!(mani.0.lock().unwrap().is_empty());
+        // Le coordinate restano buone.
+        assert_eq!(
+            agisci_su(&mut p, 1, r#"{"tipo":"clic","x":1,"y":1}"#)["ok"],
+            true
+        );
+        // Un esito con un cambiamento invecchia l'elenco, nessun_cambiamento no.
+        let esiti = |e: &str| Ok(json!({"esiti": [{"esito": "nessun_cambiamento"}, {"esito": e}]}));
+        assert!(schermo_cambiato(&esiti("quiete")));
+        assert!(schermo_cambiato(&esiti("tetto")));
+        assert!(!schermo_cambiato(&esiti("nessun_cambiamento")));
+        let fermo = errore("pausa_persona", "").con(json!({"esiti": [{"esito": "quiete"}]}));
+        assert!(schermo_cambiato(&Err(fermo)));
+        assert!(!schermo_cambiato(&Err(errore("pausa_persona", ""))));
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    /// Mani che, al rilascio di un tasto del mouse, fanno arrivare un
+    /// fotogramma diverso: lo schermo cambia dopo l'azione.
+    struct ManiCheCambiano(Arc<Occhi>);
+
+    impl Mani for ManiCheCambiano {
+        fn mouse(&self, mask: i32, _: i32, _: i32) {
+            if mask & MOUSE_TYPE_UP != 0 {
+                let mut img = immagine(1920, 1080, 1);
+                bianco(&mut img, 0, 0, 1000);
+                self.0.arrivato(1, &img);
+            }
+        }
+        fn tasto(&self, _: &str, _: Modificatori) {}
+        fn testo(&self, _: &str) {}
+    }
+
+    #[test]
+    fn l_elenco_invecchia_anche_se_il_registro_fallisce_dopo_l_azione() {
+        let (mut p, c, _) = con_fotogramma("elenco-registro");
+        ElenchiFinti::con(&mut p, vec![elenco_del_pc(1)]);
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"elementi"}"#)["ok"], true);
+        p.mani = Box::new(ManiCheCambiano(p.occhi.clone()));
+        // Il registro diventa di sola lettura: ogni riga fallisce.
+        let righe = c.join(RIGHE_DEL_REGISTRO);
+        p.registro.righe = File::open(&righe).unwrap();
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        // Il clic e' fatto e lo schermo e' cambiato, poi il registro fallisce.
+        assert_eq!(r["errore"]["codice"], "registro", "{r}");
+        p.registro.righe = OpenOptions::new().append(true).open(&righe).unwrap();
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["errore"]["codice"], "elenco_vecchio", "{r}");
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn elementi_errori_del_pc_e_risposte_non_valide() {
+        let (mut p, _, c, _) = pilota("elementi-errori");
+        assert_eq!(
+            chiedi(&mut p, r#"{"cmd":"elementi"}"#)["errore"]["codice"],
+            "nessun_fotogramma"
+        );
+        p.occhi.arrivato(0, &immagine(640, 480, 1));
+        assert_eq!(p.occhi.consegna().unwrap().numero, 1);
+        assert_eq!(
+            chiedi(&mut p, r#"{"cmd":"elementi"}"#)["errore"]["codice"],
+            "non_disponibile"
+        );
+        let errore_pc =
+            |n: u64, codice: &str| format!(r#"{{"v":1,"n":{n},"errore":"{codice}"}}"#).into_bytes();
+        let n = p.richieste_elenco + 1;
+        let casi: Vec<(Vec<Vec<u8>>, &str)> = vec![
+            (vec![], "tempo_scaduto"),
+            // Solo risposte con un altro n.
+            (
+                vec![elenco_del_pc(n - 1), elenco_del_pc(n + 7)],
+                "tempo_scaduto",
+            ),
+            (vec![b"non json".to_vec()], "risposta_non_valida"),
+            (
+                vec![vec![b' '; elementi::MASSIMO_JSON + 1]],
+                "risposta_non_valida",
+            ),
+            (
+                vec![errore_pc(n + 4, "schermo_bloccato")],
+                "schermo_bloccato",
+            ),
+            (vec![errore_pc(n + 5, "tempo_scaduto")], "tempo_scaduto"),
+            (vec![errore_pc(n + 6, "boh")], "errore_pc"),
+        ];
+        for (risposte, codice) in casi {
+            ElenchiFinti::con(&mut p, risposte);
+            let r = chiedi(&mut p, r#"{"cmd":"elementi"}"#);
+            assert_eq!(r["errore"]["codice"], codice, "{r}");
+        }
+        // Dopo un elementi fallito non c'e' elenco.
+        let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
+        assert_eq!(r["errore"]["codice"], "nessun_elenco");
         fs::remove_dir_all(&c).unwrap();
     }
 

@@ -10,6 +10,8 @@
 //! thread del video, la riduzione per il pilota e il ritaglio.
 
 #[cfg(unix)]
+mod elenco;
+#[cfg(unix)]
 pub(super) mod pilota;
 
 use hbb_common::chrono::{DateTime, SecondsFormat, Utc};

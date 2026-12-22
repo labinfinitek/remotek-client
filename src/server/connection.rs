@@ -1105,7 +1105,11 @@ impl Connection {
                     match data {
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
                         ipc::Data::PrinterData(data) => {
-                            if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
+                            // Remotek (ADR-0039, fase B): verso lo schermo dell'agente niente stampa remota,
+                            // ne' il lavoro ne' l'avviso (schermo::stampa_ammessa).
+                            if !crate::remotek::schermo::stampa_ammessa(conn.schermo.is_some()) {
+                                log::warn!("stampa remota verso lo schermo dell'agente: scartata");
+                            } else if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
                                 conn.send_printer_request(data).await;
                             } else {
                                 conn.send_remote_printing_disallowed().await;
@@ -3954,6 +3958,17 @@ impl Connection {
                     Some(misc::Union::ChangeDisplayResolution(dr)) => {
                         if !self.view_camera {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
+                        }
+                    }
+                    // Remotek (ADR-0039, fase B): l'elenco degli elementi solo allo schermo dell'agente;
+                    // la risposta arriva dopo, dal thread delle letture, per il canale dei servizi.
+                    Some(misc::Union::PluginRequest(p)) if p.id == crate::remotek::elementi::ID => {
+                        if let (Some(n), Some(tx)) = (crate::remotek::elementi::pc::ammessa(&p.content, self.schermo.as_mut(), &self.lr.my_id), self.inner.tx.clone()) {
+                            crate::remotek::elementi::pc::leggi(n, move |m| {
+                                if tx.send((Instant::now(), Arc::new(m))).is_err() {
+                                    log::debug!("elenco degli elementi {}: connessione gia' chiusa", n);
+                                }
+                            });
                         }
                     }
                     // Remotek (ADR-0039, fase B): le richieste nostre, smistate per id; il resto come oggi.

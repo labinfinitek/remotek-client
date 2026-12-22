@@ -17,12 +17,16 @@ pub(in crate::remotek::cli) trait Elenchi: Send {
     fn chiedi(&self, n: u64) -> bool;
     /// Il contenuto della prossima risposta del PC, se arriva entro `entro`.
     fn risposta(&self, entro: Duration) -> Option<Vec<u8>>;
+    /// Butta le risposte arrivate prima di una richiesta nuova (risposte
+    /// tardive a richieste scadute, anche malformate).
+    fn svuota(&self);
 }
 
-/// Il collegamento col PC non c'e' ancora: per il pilota l'elenco non e'
-/// disponibile.
+/// Senza sessione (i test): l'elenco non e' disponibile.
+#[cfg(test)]
 pub(in crate::remotek::cli) struct SenzaElenchi;
 
+#[cfg(test)]
 impl Elenchi for SenzaElenchi {
     fn chiedi(&self, _: u64) -> bool {
         false
@@ -30,6 +34,7 @@ impl Elenchi for SenzaElenchi {
     fn risposta(&self, _: Duration) -> Option<Vec<u8>> {
         None
     }
+    fn svuota(&self) {}
 }
 
 /// L'ultimo elenco consegnato al pilota.

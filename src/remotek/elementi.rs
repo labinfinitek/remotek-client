@@ -6,7 +6,8 @@
 //! Qui la parte comune a tutti i sistemi: il messaggio, i limiti, il filtro
 //! della raccolta (sopra un albero qualunque, finto nei test), il thread
 //! delle letture e il controllo di quello che arriva dal PC. La lettura vera
-//! (UI Automation) e' in `uia`, solo Windows.
+//! (UI Automation) e' in `uia`, solo Windows; la risposta del PC al
+//! controllante in `pc`.
 //!
 //! Password: di un elemento con `IsPassword` (o con `IsPassword` che non si
 //! riesce a leggere) il valore non si chiede proprio; il filtro lo toglie
@@ -18,6 +19,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+pub mod pc;
 #[cfg(windows)]
 pub mod uia;
 

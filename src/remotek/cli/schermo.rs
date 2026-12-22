@@ -21,7 +21,8 @@ use hbb_common::message_proto::DisplayInfo;
 use image::{imageops::FilterType, Rgb, RgbImage};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Il lato lungo dell'immagine che il pilota guarda (mai ingrandita).
@@ -601,10 +602,64 @@ impl Vista {
     }
 }
 
+/// Le risposte all'elenco degli elementi arrivate in coda dal PC, al
+/// massimo tante: le piu' vecchie si buttano.
+pub(super) const RISPOSTE_IN_CODA: usize = 4;
+
+/// Le risposte del PC all'elenco degli elementi (`remotek.elementi`): le
+/// mette il `Gestore`, le prende il pilota.
+#[derive(Default)]
+pub(super) struct Posta {
+    /// La `PeerInfo` del PC dichiara l'elenco.
+    dichiarato: AtomicBool,
+    coda: Mutex<VecDeque<Vec<u8>>>,
+    arrivo: Condvar,
+}
+
+impl Posta {
+    fn coda(&self) -> MutexGuard<'_, VecDeque<Vec<u8>>> {
+        self.coda.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn dichiara(&self, si: bool) {
+        self.dichiarato.store(si, Ordering::SeqCst);
+    }
+
+    pub(super) fn dichiarato(&self) -> bool {
+        self.dichiarato.load(Ordering::SeqCst)
+    }
+
+    /// Dal thread della sessione: una risposta arrivata.
+    pub(super) fn arrivata(&self, contenuto: Vec<u8>) {
+        let mut coda = self.coda();
+        if coda.len() == RISPOSTE_IN_CODA {
+            coda.pop_front();
+        }
+        coda.push_back(contenuto);
+        self.arrivo.notify_all();
+    }
+
+    /// La prima risposta in coda, aspettando al massimo `entro`.
+    pub(super) fn prendi(&self, entro: Duration) -> Option<Vec<u8>> {
+        let coda = self.coda();
+        let (mut coda, _) = self
+            .arrivo
+            .wait_timeout_while(coda, entro, |c| c.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
+        coda.pop_front()
+    }
+
+    /// Butta le risposte arrivate prima di una richiesta nuova.
+    pub(super) fn svuota(&self) {
+        self.coda().clear();
+    }
+}
+
 /// Lo stato condiviso fra il `Gestore` della sessione e il pilota.
 #[derive(Default)]
 pub(super) struct Occhi {
     vista: Mutex<Vista>,
+    pub(super) posta: Posta,
 }
 
 impl Occhi {
@@ -754,6 +809,31 @@ pub(super) mod tests {
         }
         (img.w, img.h) = (w, h);
         img
+    }
+
+    #[test]
+    fn la_posta_degli_elementi() {
+        let posta = Posta::default();
+        assert!(!posta.dichiarato());
+        posta.dichiara(true);
+        assert!(posta.dichiarato());
+        assert_eq!(posta.prendi(Duration::from_millis(5)), None);
+        for k in 0..RISPOSTE_IN_CODA as u8 + 2 {
+            posta.arrivata(vec![k]);
+        }
+        // Le due piu' vecchie buttate.
+        assert_eq!(posta.prendi(Duration::ZERO), Some(vec![2]));
+        posta.svuota();
+        assert_eq!(posta.prendi(Duration::ZERO), None);
+        // Una risposta che arriva mentre si aspetta.
+        let posta = Arc::new(posta);
+        let p2 = posta.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            p2.arrivata(b"ok".to_vec());
+        });
+        assert_eq!(posta.prendi(Duration::from_secs(5)), Some(b"ok".to_vec()));
+        t.join().unwrap();
     }
 
     #[test]

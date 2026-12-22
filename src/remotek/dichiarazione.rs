@@ -43,12 +43,17 @@ pub const CHIAVE_TUNNEL_DESTINAZIONI: &str = "remotek_tunnel_destinazioni";
 /// src/remotek/schermo.rs).
 pub const CHIAVE_SCHERMO: &str = "remotek_schermo";
 
+/// Il PC da' l'elenco UI Automation (ADR-0039, fase B,
+/// src/remotek/elementi.rs): solo su Windows.
+pub const CHIAVE_ELEMENTI: &str = "remotek_elementi";
+
 /// Le chiavi che servono per aprire il terminale.
 const CHIAVI_DEL_TERMINALE: [&str; 2] = [CHIAVE_TRASCRIZIONE, CHIAVE_VISTA_CM];
 
 /// Aggiunge a `platform_additions` (src/server/connection.rs) le chiavi del
-/// terminale, quella dello script nella scelta, quelle del tunnel e quella
-/// dello schermo dell'agente, a `true`. Le altre chiavi restano come sono.
+/// terminale, quella dello script nella scelta, quelle del tunnel, quella
+/// dello schermo dell'agente e, solo su Windows, quella dell'elenco degli
+/// elementi, a `true`. Le altre chiavi restano come sono.
 pub fn aggiungi(m: &mut Map<String, Value>) {
     for chiave in CHIAVI_DEL_TERMINALE {
         m.insert(chiave.to_owned(), Value::Bool(true));
@@ -57,6 +62,9 @@ pub fn aggiungi(m: &mut Map<String, Value>) {
     m.insert(CHIAVE_TUNNEL.to_owned(), Value::Bool(true));
     m.insert(CHIAVE_TUNNEL_DESTINAZIONI.to_owned(), Value::Bool(true));
     m.insert(CHIAVE_SCHERMO.to_owned(), Value::Bool(true));
+    if cfg!(windows) {
+        m.insert(CHIAVE_ELEMENTI.to_owned(), Value::Bool(true));
+    }
 }
 
 /// Vera solo se `platform_additions` e' una mappa JSON con
@@ -78,6 +86,13 @@ pub fn dichiara_il_tunnel(platform_additions: &str) -> bool {
 pub fn dichiara_lo_schermo(platform_additions: &str) -> bool {
     serde_json::from_str::<Map<String, Value>>(platform_additions)
         .is_ok_and(|m| m.get(CHIAVE_SCHERMO) == Some(&Value::Bool(true)))
+}
+
+/// Vera solo se `platform_additions` e' una mappa JSON con
+/// [`CHIAVE_ELEMENTI`] al booleano `true`.
+pub fn dichiara_gli_elementi(platform_additions: &str) -> bool {
+    serde_json::from_str::<Map<String, Value>>(platform_additions)
+        .is_ok_and(|m| m.get(CHIAVE_ELEMENTI) == Some(&Value::Bool(true)))
 }
 
 /// Vera solo se `platform_additions` e' una mappa JSON con tutte e due le
@@ -136,7 +151,7 @@ mod tests {
         platform_additions.insert("is_installed".into(), json!(true));
         platform_additions.insert("support_view_camera".into(), json!(true));
         aggiungi(&mut platform_additions);
-        assert_eq!(platform_additions.len(), 8);
+        assert_eq!(platform_additions.len(), if cfg!(windows) { 9 } else { 8 });
         assert_eq!(platform_additions[CHIAVE_SCRIPT_NELLA_SCELTA], json!(true));
         assert_eq!(platform_additions["is_installed"], json!(true));
         assert_eq!(platform_additions["support_view_camera"], json!(true));
@@ -193,6 +208,25 @@ mod tests {
             "",
         ] {
             assert!(!dichiara_lo_script_nella_scelta(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn gli_elementi_solo_su_windows_e_con_la_loro_chiave_a_true() {
+        let mut m = Map::new();
+        aggiungi(&mut m);
+        assert_eq!(m.contains_key(CHIAVE_ELEMENTI), cfg!(windows));
+        let dichiarato = Value::Object(m).to_string();
+        assert_eq!(dichiara_gli_elementi(&dichiarato), cfg!(windows));
+        assert!(dichiara_gli_elementi(r#"{"remotek_elementi":true}"#));
+        for no in [
+            r#"{"remotek_schermo":true}"#,
+            r#"{"remotek_elementi":false}"#,
+            r#"{"remotek_elementi":"true"}"#,
+            r#"["remotek_elementi"]"#,
+            "",
+        ] {
+            assert!(!dichiara_gli_elementi(no), "{no}");
         }
     }
 

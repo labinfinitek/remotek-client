@@ -14,7 +14,8 @@
 //! riconosce. Alla chiusura il servizio scrive una riga INFO con agente,
 //! tecnico, inizio, fine, motivo e gli eventi di mouse e tastiera ricevuti e
 //! scartati (ogni movimento, ogni pressione e rilascio, non le azioni del
-//! pilota): mai i tasti ne' il testo.
+//! pilota), e gli elenchi degli elementi chiesti (src/remotek/elementi.rs):
+//! mai i tasti ne' il testo.
 //!
 //! Un login di controllo ripetuto prima del clic si rifiuta se il primo o il
 //! nuovo porta un lasciapassare ([`rifiuta_login_ripetuto`]): il cliente
@@ -117,6 +118,8 @@ pub struct SchermoPc {
     /// Eventi di mouse e tastiera ricevuti, e quanti il PC non ha eseguito.
     pub eventi: u64,
     pub scartati: u64,
+    /// Gli elenchi degli elementi chiesti (src/remotek/elementi/pc.rs).
+    pub elementi: u64,
     /// L'ultima lettura del blocco dell'input (vero: bloccato) e quando.
     letto: Option<(Instant, bool)>,
     /// L'ultima lettura e' fallita: la riga di warn solo al primo errore.
@@ -164,6 +167,7 @@ pub fn del_lasciapassare(valido: Option<&Valido>) -> Option<SchermoPc> {
         inizio_ora: chrono::Local::now(),
         eventi: 0,
         scartati: 0,
+        elementi: 0,
         letto: None,
         in_errore: false,
         detto: false,
@@ -241,7 +245,7 @@ impl SchermoPc {
         motivo: &str,
     ) -> String {
         format!(
-            "schermo dell'agente chiuso: agente {}, tecnico {}, controllante {}, inizio {}, fine {}, motivo: {}, eventi di mouse e tastiera {}, scartati {}",
+            "schermo dell'agente chiuso: agente {}, tecnico {}, controllante {}, inizio {}, fine {}, motivo: {}, eventi di mouse e tastiera {}, scartati {}, elenchi degli elementi {}",
             self.agente,
             self.tecnico,
             controllante,
@@ -249,7 +253,8 @@ impl SchermoPc {
             fine.format("%Y-%m-%d %H:%M:%S"),
             motivo,
             self.eventi,
-            self.scartati
+            self.scartati,
+            self.elementi
         )
     }
 }
@@ -317,6 +322,16 @@ pub fn uscita_ammessa(msg: &Message) -> bool {
         ),
         _ => false,
     }
+}
+
+/// La stampa remota (`ipc::Data::PrinterData` in src/server/connection.rs):
+/// verso lo schermo dell'agente non parte niente, ne' il lavoro di stampa (un
+/// `FileAction`) ne' l'avviso che la stampa non e' permessa (un
+/// `MessageBox`), che [`uscita_ammessa`] escluderebbe comunque; senza schermo
+/// come upstream. Oggi la stampa remota e' spenta
+/// (`stampante::servizio()`), ma il filtro non dipende da questo.
+pub fn stampa_ammessa(schermo: bool) -> bool {
+    !schermo
 }
 
 /// Le opzioni dello schermo dell'agente: qualita' del video, decodifiche,
@@ -428,13 +443,14 @@ mod tests {
         s.evento(ora, false, || Ok(false));
         s.evento(ora, true, || Ok(false));
         assert_eq!((s.eventi, s.scartati), (3, 1));
+        s.elementi = 2;
         let fine = s.inizio_ora + chrono::Duration::seconds(75);
         let riga = s.riga_finale("123", fine, MOTIVO_DURATA);
         assert!(riga.starts_with(
             "schermo dell'agente chiuso: agente agente-mario, tecnico mario, controllante 123, inizio "
         ));
         assert!(riga.ends_with(&format!(
-            ", fine {}, motivo: {}, eventi di mouse e tastiera 3, scartati 1",
+            ", fine {}, motivo: {}, eventi di mouse e tastiera 3, scartati 1, elenchi degli elementi 2",
             fine.format("%Y-%m-%d %H:%M:%S"),
             MOTIVO_DURATA
         )));
@@ -615,10 +631,17 @@ mod tests {
         appunti.set_multi_clipboards(Default::default());
         let mut file = Message::new();
         file.set_cliprdr(Default::default());
+        // La stampa remota: il lavoro e l'avviso.
+        let mut stampa = Message::new();
+        stampa.set_file_action(Default::default());
+        let mut avviso = Message::new();
+        avviso.set_message_box(Default::default());
         for m in [
             audio,
             appunti,
             file,
+            stampa,
+            avviso,
             misc(|m| m.set_audio_format(Default::default())),
             misc(|m| m.set_back_notification(Default::default())),
             misc(|m| m.set_uac(true)),
@@ -626,6 +649,12 @@ mod tests {
         ] {
             assert!(!uscita_ammessa(&m), "{m:?}");
         }
+    }
+
+    #[test]
+    fn verso_lo_schermo_niente_stampa_remota() {
+        assert!(!stampa_ammessa(true));
+        assert!(stampa_ammessa(false));
     }
 
     #[test]

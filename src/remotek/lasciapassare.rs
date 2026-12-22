@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn utente_mai_amministratore_ed_exec_senza_elenco_mai_senza_clic() {
         use crate::remotek::{
-            non_presidiato::{ammesso_senza_clic, senza_clic, Elenco, Porte},
+            non_presidiato::{ammesso_senza_clic, senza_clic, Connessione, Elenco, Porte},
             scelta_terminale,
         };
         let lasciapassare = |modo, capacita| {
@@ -898,7 +898,7 @@ mod tests {
                 senza_clic(
                     true,
                     ammesso_senza_clic(l.as_ref(), &Elenco::Assente, &Porte::Assente),
-                    true,
+                    Connessione::Terminale,
                     true,
                 ),
             )

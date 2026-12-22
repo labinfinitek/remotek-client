@@ -20,9 +20,18 @@
 //! se l'elenco nomina `tunnel` e ogni porta del lasciapassare sta nella chiave
 //! `remotek-agente-porte` dello stesso `custom.txt` (porte separate da `,`).
 //! Senza una delle due chiavi, o con una malformata, il tunnel vuole il clic.
+//!
+//! Lo schermo dell'agente (ADR-0039, fase B) entra senza clic, in qualunque
+//! modo, solo se l'elenco nomina `schermo` e solo in una sessione di
+//! controllo normale. [`senza_clic`] riceve il tipo della connessione dal
+//! login ([`connessione`]), non lo deduce da "non terminale".
 
 use super::lasciapassare::{Capacita, Modo, Valido};
-use hbb_common::{config::HARD_SETTINGS, log};
+use hbb_common::{
+    config::HARD_SETTINGS,
+    log,
+    message_proto::{login_request, LoginRequest},
+};
 use std::collections::{BTreeSet, HashMap};
 
 /// La chiave del `custom.txt` firmato e l'unico valore che abilita.
@@ -126,18 +135,48 @@ pub fn porte() -> Porte {
 
 /// Cosa lascia entrare senza clic il `custom.txt` firmato, e per quale
 /// connessione: terminale ed exec viaggiano sul terminale, il tunnel sul
-/// port forward.
+/// port forward, lo schermo sulla sessione di controllo.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ammesso {
     No,
     Terminale,
     Tunnel,
+    Schermo,
+}
+
+/// Il tipo della connessione, dal login.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Connessione {
+    Terminale,
+    PortForward,
+    /// La sessione di controllo normale (`union` assente).
+    Controllo,
+    /// File, videocamera e ogni altro tipo.
+    Altra,
+}
+
+/// Il tipo della connessione dal suo login.
+pub fn connessione(lr: &LoginRequest) -> Connessione {
+    match lr.union {
+        Some(login_request::Union::Terminal(_)) => Connessione::Terminale,
+        Some(login_request::Union::PortForward(_)) => Connessione::PortForward,
+        None => Connessione::Controllo,
+        _ => Connessione::Altra,
+    }
 }
 
 /// Il lasciapassare chiede qualcosa che l'elenco lascia entrare senza clic:
 /// terminale ed exec solo da amministratore; il tunnel in qualunque modo, se
-/// l'elenco nomina `tunnel` e tutte le sue porte sono in `porte`.
+/// l'elenco nomina `tunnel` e tutte le sue porte sono in `porte`; lo schermo
+/// in qualunque modo, se l'elenco nomina `schermo` (senza la chiave no).
 pub fn ammesso_senza_clic(valido: Option<&Valido>, elenco: &Elenco, porte: &Porte) -> Ammesso {
+    if let Some(Capacita::Schermo { .. }) = valido.map(|v| &v.capacita) {
+        return if matches!(elenco, Elenco::Nomi(nomi) if nomi.contains("schermo")) {
+            Ammesso::Schermo
+        } else {
+            Ammesso::No
+        };
+    }
     if let Some(Capacita::Tunnel { porte: chieste, .. }) = valido.map(|v| &v.capacita) {
         let nominato = matches!(elenco, Elenco::Nomi(nomi) if nomi.contains("tunnel"));
         let elencate =
@@ -199,18 +238,20 @@ pub fn segnala_porte_malformate() {
 
 /// Si autorizza senza clic solo con tutte e quattro: server abilitato,
 /// lasciapassare valido che l'elenco lascia entrare ([`senza_clic_per`]) nella
-/// sua connessione (terminale ed exec sul terminale, il tunnel fuori), Windows
-/// col client installato.
+/// sua connessione (terminale ed exec sul terminale, il tunnel sul port
+/// forward, lo schermo sulla sessione di controllo), Windows col client
+/// installato.
 pub fn senza_clic(
     abilitato: bool,
     ammesso_dall_elenco: Ammesso,
-    terminale: bool,
+    connessione: Connessione,
     windows_installato: bool,
 ) -> bool {
     let nella_sua_connessione = match ammesso_dall_elenco {
         Ammesso::No => false,
-        Ammesso::Terminale => terminale,
-        Ammesso::Tunnel => !terminale,
+        Ammesso::Terminale => connessione == Connessione::Terminale,
+        Ammesso::Tunnel => connessione == Connessione::PortForward,
+        Ammesso::Schermo => connessione == Connessione::Controllo,
     };
     abilitato && nella_sua_connessione && windows_installato
 }
@@ -263,17 +304,103 @@ mod tests {
 
     #[test]
     fn senza_clic_solo_con_tutte_le_condizioni() {
-        assert!(senza_clic(true, Ammesso::Terminale, true, true));
-        assert!(senza_clic(true, Ammesso::Tunnel, false, true));
-        for ammesso in [Ammesso::Terminale, Ammesso::Tunnel] {
-            let terminale = ammesso == Ammesso::Terminale;
-            assert!(!senza_clic(false, ammesso, terminale, true));
-            assert!(!senza_clic(true, ammesso, terminale, false));
+        use Connessione::*;
+        let tutte = [Terminale, PortForward, Controllo, Altra];
+        for (ammesso, sua) in [
+            (Ammesso::Terminale, Terminale),
+            (Ammesso::Tunnel, PortForward),
+            (Ammesso::Schermo, Controllo),
+        ] {
+            assert!(senza_clic(true, ammesso, sua, true));
+            assert!(!senza_clic(false, ammesso, sua, true));
+            assert!(!senza_clic(true, ammesso, sua, false));
             // Ciascuno solo nella sua connessione.
-            assert!(!senza_clic(true, ammesso, !terminale, true));
+            for altra in tutte.into_iter().filter(|c| *c != sua) {
+                assert!(
+                    !senza_clic(true, ammesso, altra, true),
+                    "{ammesso:?} {altra:?}"
+                );
+            }
         }
-        assert!(!senza_clic(true, Ammesso::No, true, true));
-        assert!(!senza_clic(true, Ammesso::No, false, true));
+        for c in tutte {
+            assert!(!senza_clic(true, Ammesso::No, c, true));
+        }
+    }
+
+    #[test]
+    fn il_tipo_della_connessione_dal_login() {
+        let mut lr = LoginRequest::new();
+        assert_eq!(connessione(&lr), Connessione::Controllo);
+        lr.set_terminal(Default::default());
+        assert_eq!(connessione(&lr), Connessione::Terminale);
+        lr.set_port_forward(Default::default());
+        assert_eq!(connessione(&lr), Connessione::PortForward);
+        lr.set_file_transfer(Default::default());
+        assert_eq!(connessione(&lr), Connessione::Altra);
+        lr.set_view_camera(Default::default());
+        assert_eq!(connessione(&lr), Connessione::Altra);
+    }
+
+    #[test]
+    fn lo_schermo_senza_clic_solo_con_schermo_nell_elenco() {
+        use crate::remotek::lasciapassare::Modo;
+        for modo in [Modo::Amministratore, Modo::Utente] {
+            let v = Valido {
+                agente: "a".into(),
+                tecnico: "t".into(),
+                nonce: "n".into(),
+                modo,
+                capacita: Capacita::Schermo { durata: 600 },
+            };
+            let porte = Porte::Elenco([22].into());
+            for (elenco, atteso) in [
+                (nomi(&["schermo"]), Ammesso::Schermo),
+                (nomi(&["terminale", "schermo"]), Ammesso::Schermo),
+                (nomi(&["terminale", "exec", "tunnel"]), Ammesso::No),
+                (Elenco::Assente, Ammesso::No),
+                (Elenco::Malformato, Ammesso::No),
+            ] {
+                assert_eq!(
+                    ammesso_senza_clic(Some(&v), &elenco, &porte),
+                    atteso,
+                    "{elenco:?}"
+                );
+                let entra = atteso == Ammesso::Schermo;
+                // Solo nella sessione di controllo, mai nel terminale, nel
+                // port forward, nei file o nella videocamera.
+                assert_eq!(
+                    senza_clic(true, atteso, Connessione::Controllo, true),
+                    entra
+                );
+                for c in [
+                    Connessione::Terminale,
+                    Connessione::PortForward,
+                    Connessione::Altra,
+                ] {
+                    assert!(!senza_clic(true, atteso, c, true));
+                }
+            }
+        }
+        // Gli altri lasciapassare non entrano mai nel controllo.
+        for capacita in [
+            Capacita::Terminale,
+            Capacita::Exec,
+            Capacita::Tunnel {
+                porte: vec![22],
+                durata: 60,
+            },
+        ] {
+            let v = Valido {
+                agente: "a".into(),
+                tecnico: "t".into(),
+                nonce: "n".into(),
+                modo: Modo::Amministratore,
+                capacita,
+            };
+            let tutto = nomi(&["terminale", "exec", "tunnel", "schermo"]);
+            let a = ammesso_senza_clic(Some(&v), &tutto, &Porte::Elenco([22].into()));
+            assert!(!senza_clic(true, a, Connessione::Controllo, true));
+        }
     }
 
     #[test]
@@ -375,7 +502,9 @@ mod tests {
         // Server abilitato e Windows installato: decide l'elenco.
         // Senza la chiave delle porte, come i custom.txt gia' consegnati.
         let ammesso = |l: Option<&Valido>, e: &Elenco| ammesso_senza_clic(l, e, &Porte::Assente);
-        let decide = |l: &Valido, e: &Elenco| senza_clic(true, ammesso(Some(l), e), true, true);
+        let decide = |l: &Valido, e: &Elenco| {
+            senza_clic(true, ammesso(Some(l), e), Connessione::Terminale, true)
+        };
         // (elenco, terminale da amministratore, exec da amministratore)
         let tabella = [
             (Elenco::Assente, true, false),
@@ -396,9 +525,9 @@ mod tests {
             for l in [&terminale, &exec] {
                 let ammesso = ammesso(Some(l), elenco);
                 // Senza remotek-agente = non-presidiato: mai.
-                assert!(!senza_clic(false, ammesso, true, true));
+                assert!(!senza_clic(false, ammesso, Connessione::Terminale, true));
                 // Non Windows installato: mai.
-                assert!(!senza_clic(true, ammesso, true, false));
+                assert!(!senza_clic(true, ammesso, Connessione::Terminale, false));
             }
         }
     }
@@ -499,12 +628,29 @@ mod tests {
                         assert_eq!(ammesso == Ammesso::Tunnel, atteso, "{:?}", caso);
                         assert_ne!(ammesso, Ammesso::Terminale, "{:?}", caso);
                         // Server abilitato e Windows installato, sul port forward.
-                        assert_eq!(senza_clic(true, ammesso, false, true), atteso, "{:?}", caso);
+                        assert_eq!(
+                            senza_clic(true, ammesso, Connessione::PortForward, true),
+                            atteso,
+                            "{:?}",
+                            caso
+                        );
                         // Mai sul terminale, mai senza la chiave del server o fuori
                         // da Windows installato.
-                        assert!(!senza_clic(true, ammesso, true, true), "{:?}", caso);
-                        assert!(!senza_clic(false, ammesso, false, true), "{:?}", caso);
-                        assert!(!senza_clic(true, ammesso, false, false), "{:?}", caso);
+                        assert!(
+                            !senza_clic(true, ammesso, Connessione::Terminale, true),
+                            "{:?}",
+                            caso
+                        );
+                        assert!(
+                            !senza_clic(false, ammesso, Connessione::PortForward, true),
+                            "{:?}",
+                            caso
+                        );
+                        assert!(
+                            !senza_clic(true, ammesso, Connessione::PortForward, false),
+                            "{:?}",
+                            caso
+                        );
                     }
                 }
             }

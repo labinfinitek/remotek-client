@@ -50,6 +50,8 @@ const MASSIMO_PASSI_ROTELLA: u32 = 50;
 const PASSO_CUSTODE: Duration = Duration::from_millis(100);
 const TESTO_PAUSA: &str = "una persona ha mosso il mouse del PC: manda riprendi";
 const TESTO_FERMO: &str = "la persona al PC ha fermato l'agente: aspetta che scriva continua";
+const TESTO_BLOCCATO: &str =
+    "il PC scarta mouse e tastiera (schermata di blocco, accesso o UAC): aspetta che torni libero";
 
 /// L'ID e' in una riga dell'elenco (righe vuote e `#` ignorate).
 pub(in crate::remotek::cli) fn ammesso(elenco: &str, id: &str) -> bool {
@@ -603,6 +605,7 @@ impl Pilota {
                     "ripreso_da": v.ripreso_da,
                     "fase": v.fase(),
                     "secondi_rimasti": v.secondi_rimasti(ora),
+                    "input_bloccato": v.input_bloccato,
                 }))
             }
             Richiesta::Osserva => {
@@ -948,6 +951,9 @@ impl Pilota {
     /// Le azioni in ordine; si ferma prima di un'azione col mouse se la zona
     /// e' cambiata dal fotogramma `numero` o se una persona ha preso il mouse.
     fn agisci(&mut self, numero: u64, azioni: &[Azione]) -> Result<Value, Errore> {
+        if self.occhi.vista().input_bloccato {
+            return Err(errore("input_bloccato", TESTO_BLOCCATO));
+        }
         if let Some((codice, testo)) = self.in_pausa() {
             return Err(errore(codice, testo));
         }
@@ -976,6 +982,10 @@ impl Pilota {
             };
             let ultimo = self.occhi.vista().ultimo.clone();
             let n = ultimo.as_ref().map_or(0, |u| u.numero);
+            // Il PC puo' bloccare l'input a meta' (l'azione prima ha aperto l'UAC).
+            if self.occhi.vista().input_bloccato {
+                return Err(ferma("input_bloccato", TESTO_BLOCCATO, &esiti, n));
+            }
             if let Some((codice, testo)) = self.in_pausa() {
                 return Err(ferma(codice, testo, &esiti, n));
             }
@@ -1791,6 +1801,66 @@ mod tests {
         assert_eq!(r["esiti"].as_array().unwrap().len(), 1);
         assert_eq!(r["ultimo_fotogramma"], 2);
         assert_eq!(mani.0.lock().unwrap().len(), 3);
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    /// Mani che al primo clic fanno bloccare l'input dal PC, come un UAC.
+    struct ManiCheBloccano(Arc<Occhi>, ManiFinte);
+
+    impl Mani for ManiCheBloccano {
+        fn mouse(&self, mask: i32, x: i32, y: i32) {
+            self.1.mouse(mask, x, y);
+            self.0.vista().input_bloccato = true;
+        }
+        fn tasto(&self, nome: &str, m: Modificatori) {
+            self.1.tasto(nome, m);
+        }
+        fn testo(&self, testo: &str) {
+            self.1.testo(testo);
+        }
+    }
+
+    #[test]
+    fn il_blocco_a_meta_ferma_le_azioni_dopo() {
+        let (mut p, c, mani) = con_fotogramma("agisci-blocco-a-meta");
+        p.mani = Box::new(ManiCheBloccano(p.occhi.clone(), mani.clone()));
+        let r = chiedi(
+            &mut p,
+            r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":10,"y":10},{"tipo":"scrivi","testo":"segreto"}]}"#,
+        );
+        assert_eq!(
+            (&r["ok"], &r["errore"]["codice"], &r["indice"]),
+            (&json!(false), &json!("input_bloccato"), &json!(1))
+        );
+        assert_eq!(r["esiti"].as_array().map(Vec::len), Some(1));
+        // La seconda non e' partita: niente testo alle mani.
+        assert!(mani
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| a.starts_with("mouse")));
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn con_l_input_bloccato_agisci_non_fa_niente() {
+        let (mut p, c, mani) = con_fotogramma("agisci-bloccato");
+        assert_eq!(
+            chiedi(&mut p, r#"{"cmd":"stato"}"#)["input_bloccato"],
+            false
+        );
+        p.occhi.vista().input_bloccato = true;
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"stato"}"#)["input_bloccato"], true);
+        let agisci = r#"{"cmd":"agisci","fotogramma":1,"azioni":[{"tipo":"clic","x":1,"y":1}]}"#;
+        let r = chiedi(&mut p, agisci);
+        assert_eq!(
+            (&r["ok"], &r["errore"]["codice"]),
+            (&json!(false), &json!("input_bloccato"))
+        );
+        assert!(mani.0.lock().unwrap().is_empty());
+        p.occhi.vista().input_bloccato = false;
+        assert_eq!(chiedi(&mut p, agisci)["ok"], true);
         fs::remove_dir_all(&c).unwrap();
     }
 

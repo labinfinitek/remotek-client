@@ -17,7 +17,9 @@
 //! src/remotek/cli/tunnel.rs), ne' verso un indirizzo diverso da `127.0.0.1`
 //! su un PC che non dichiara [`CHIAVE_TUNNEL_DESTINAZIONI`] (ADR-0037).
 //! `remotek-cli schermo` prosegue come in fase A su un PC che non dichiara
-//! [`CHIAVE_SCHERMO`] (ADR-0039).
+//! [`CHIAVE_SCHERMO`] (ADR-0039): la dichiara solo il build che filtra cio'
+//! che passa, blocca l'input alla schermata di blocco e lascia entrare lo
+//! schermo senza clic (src/remotek/schermo.rs, src/remotek/non_presidiato.rs).
 
 use serde_json::{Map, Value};
 
@@ -45,8 +47,8 @@ pub const CHIAVE_SCHERMO: &str = "remotek_schermo";
 const CHIAVI_DEL_TERMINALE: [&str; 2] = [CHIAVE_TRASCRIZIONE, CHIAVE_VISTA_CM];
 
 /// Aggiunge a `platform_additions` (src/server/connection.rs) le chiavi del
-/// terminale, quella dello script nella scelta e quelle del tunnel, a `true`.
-/// Le altre chiavi restano come sono.
+/// terminale, quella dello script nella scelta, quelle del tunnel e quella
+/// dello schermo dell'agente, a `true`. Le altre chiavi restano come sono.
 pub fn aggiungi(m: &mut Map<String, Value>) {
     for chiave in CHIAVI_DEL_TERMINALE {
         m.insert(chiave.to_owned(), Value::Bool(true));
@@ -54,6 +56,7 @@ pub fn aggiungi(m: &mut Map<String, Value>) {
     m.insert(CHIAVE_SCRIPT_NELLA_SCELTA.to_owned(), Value::Bool(true));
     m.insert(CHIAVE_TUNNEL.to_owned(), Value::Bool(true));
     m.insert(CHIAVE_TUNNEL_DESTINAZIONI.to_owned(), Value::Bool(true));
+    m.insert(CHIAVE_SCHERMO.to_owned(), Value::Bool(true));
 }
 
 /// Vera solo se `platform_additions` e' una mappa JSON con
@@ -133,7 +136,7 @@ mod tests {
         platform_additions.insert("is_installed".into(), json!(true));
         platform_additions.insert("support_view_camera".into(), json!(true));
         aggiungi(&mut platform_additions);
-        assert_eq!(platform_additions.len(), 7);
+        assert_eq!(platform_additions.len(), 8);
         assert_eq!(platform_additions[CHIAVE_SCRIPT_NELLA_SCELTA], json!(true));
         assert_eq!(platform_additions["is_installed"], json!(true));
         assert_eq!(platform_additions["support_view_camera"], json!(true));
@@ -143,6 +146,7 @@ mod tests {
         assert!(dichiara_lo_script_nella_scelta(&testo));
         assert!(dichiara_il_tunnel(&testo));
         assert!(dichiara_le_destinazioni(&testo));
+        assert!(dichiara_lo_schermo(&testo));
     }
 
     #[test]

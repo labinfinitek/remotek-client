@@ -19,9 +19,32 @@
 //! Un login di controllo ripetuto prima del clic si rifiuta se il primo o il
 //! nuovo porta un lasciapassare ([`rifiuta_login_ripetuto`]): il cliente
 //! deve accettare la stessa sessione che ha visto nella finestra.
+//!
+//! Cosa passa: dal controllante solo cio' che [`entrata_ammessa`] elenca
+//! (video e i suoi messaggi di servizio, mouse, tastiera, chat, scelta del
+//! monitor, `Misc.PluginRequest`, chiusura, latenza), dai servizi del PC al
+//! controllante solo cio' che [`uscita_ammessa`] elenca; le opzioni solo coi
+//! campi e i valori di [`opzioni_ammesse`]. Un messaggio nuovo di upstream
+//! resta fuori finche' non lo si aggiunge qui. Appunti, file, audio, riavvio,
+//! registrazione, blocco dell'input e modalita' privacy sono spenti dal login
+//! ([`PERMESSI_SPENTI`]) e restano spenti anche se il cliente li riaccende
+//! dalla scheda ([`permesso_negato`]). Limite: il PC rimanda al CM il
+//! permesso spento, ma il CM (src/ui_cm_interface.rs) riporta indietro
+//! l'interruttore solo per la modalita' privacy; per gli altri la scheda puo'
+//! mostrarlo acceso mentre il permesso e' spento.
+//!
+//! Con la schermata di blocco, prima dell'accesso o sul desktop sicuro (UAC)
+//! il PC scarta mouse e tastiera della connessione ([`leggi_blocco`], su
+//! Windows con src/remotek/blocco.rs; riletto al massimo ogni
+//! [`OGNI_LETTURA`]; nel dubbio bloccato) e lo dice al CLI con
+//! `remotek.schermo` (src/remotek/richieste.rs), solo al cambiamento.
 
 use super::lasciapassare::{self, Capacita, Valido};
-use hbb_common::{chrono, log};
+use hbb_common::{
+    chrono, log,
+    message_proto::{message, misc, option_message::BoolOption, Message, OptionMessage},
+    ResultType,
+};
 use std::time::{Duration, Instant};
 
 /// Il motivo della chiusura allo scadere della durata, per il controllante:
@@ -94,6 +117,36 @@ pub struct SchermoPc {
     /// Eventi di mouse e tastiera ricevuti, e quanti il PC non ha eseguito.
     pub eventi: u64,
     pub scartati: u64,
+    /// L'ultima lettura del blocco dell'input (vero: bloccato) e quando.
+    letto: Option<(Instant, bool)>,
+    /// L'ultima lettura e' fallita: la riga di warn solo al primo errore.
+    in_errore: bool,
+    /// L'ultimo stato detto al CLI; all'inizio libero.
+    detto: bool,
+}
+
+/// Ogni quanto, al massimo, il PC rilegge se l'input e' bloccato.
+pub const OGNI_LETTURA: Duration = Duration::from_millis(500);
+
+/// I permessi della connessione che lo schermo dell'agente non ha mai, in
+/// quest'ordine: appunti, audio, file, riavvio, registrazione, blocco
+/// dell'input, modalita' privacy (src/server/connection.rs, nel login).
+pub const PERMESSI_SPENTI: [&str; 7] = [
+    "clipboard",
+    "audio",
+    "file",
+    "restart",
+    "recording",
+    "block_input",
+    "privacy_mode",
+];
+
+/// Il cliente riaccende dalla scheda uno dei [`PERMESSI_SPENTI`] di uno
+/// schermo dell'agente: il permesso resta spento (l'interruttore della scheda
+/// torna indietro solo per la modalita' privacy). Spegnerli, e la tastiera,
+/// si'.
+pub fn permesso_negato(schermo: bool, nome: &str, acceso: bool) -> bool {
+    schermo && acceso && PERMESSI_SPENTI.contains(&nome)
 }
 
 /// Lo schermo della connessione all'autorizzazione: solo col lasciapassare
@@ -111,6 +164,9 @@ pub fn del_lasciapassare(valido: Option<&Valido>) -> Option<SchermoPc> {
         inizio_ora: chrono::Local::now(),
         eventi: 0,
         scartati: 0,
+        letto: None,
+        in_errore: false,
+        detto: false,
     })
 }
 
@@ -120,12 +176,61 @@ impl SchermoPc {
         adesso.saturating_duration_since(self.inizio) >= self.durata
     }
 
-    /// Un evento di mouse o tastiera ricevuto; `eseguito` falso: scartato.
-    pub fn evento(&mut self, eseguito: bool) {
+    /// L'input e' bloccato a `adesso`: rilegge con `leggi` solo se l'ultima
+    /// lettura ha almeno [`OGNI_LETTURA`]; un errore della lettura vale
+    /// bloccato. Col secondo valore, lo stato da dire al CLI se e' cambiato
+    /// da quello detto (all'inizio libero).
+    pub fn aggiorna(
+        &mut self,
+        adesso: Instant,
+        leggi: impl FnOnce() -> ResultType<bool>,
+    ) -> (bool, Option<bool>) {
+        let bloccato = match self.letto {
+            Some((quando, b)) if adesso.saturating_duration_since(quando) < OGNI_LETTURA => b,
+            _ => {
+                let b = match leggi() {
+                    Ok(b) => {
+                        self.in_errore = false;
+                        b
+                    }
+                    Err(e) => {
+                        if !self.in_errore {
+                            log::warn!(
+                                "schermo dell'agente: blocco non leggibile ({}): input scartato",
+                                e
+                            );
+                        }
+                        self.in_errore = true;
+                        true
+                    }
+                };
+                self.letto = Some((adesso, b));
+                b
+            }
+        };
+        let annuncio = (bloccato != self.detto).then(|| {
+            self.detto = bloccato;
+            bloccato
+        });
+        (bloccato, annuncio)
+    }
+
+    /// Un evento di mouse o tastiera ricevuto a `adesso`: passa solo con
+    /// l'input libero ([`SchermoPc::aggiorna`]). Conta come scartato se non
+    /// passa o se il PC non lo esegue comunque (`eseguibile` falso: la
+    /// tastiera spenta dal cliente).
+    pub fn evento(
+        &mut self,
+        adesso: Instant,
+        eseguibile: bool,
+        leggi: impl FnOnce() -> ResultType<bool>,
+    ) -> (bool, Option<bool>) {
+        let (bloccato, annuncio) = self.aggiorna(adesso, leggi);
         self.eventi += 1;
-        if !eseguito {
+        if bloccato || !eseguibile {
             self.scartati += 1;
         }
+        (!bloccato, annuncio)
     }
 
     /// La riga INFO della chiusura: niente tasti ne' testo, solo i conti.
@@ -149,11 +254,99 @@ impl SchermoPc {
     }
 }
 
-/// Conta un evento di mouse o tastiera della connessione, se e' dell'agente
-/// (src/server/connection.rs).
-pub fn conta(eseguito: bool, schermo: &mut Option<SchermoPc>) {
-    if let Some(s) = schermo {
-        s.evento(eseguito);
+/// Il PC e' alla schermata di blocco, prima dell'accesso o sul desktop
+/// sicuro (UAC): l'input dell'agente non passa. Su Windows la lettura e la
+/// decisione di src/remotek/blocco.rs, dove ogni cosa illeggibile vale
+/// bloccato; altrove `is_prelogin` e `is_locked` di upstream (lo schermo
+/// dell'agente e' solo per Windows; queste servono ai test e ai build Linux).
+pub fn leggi_blocco() -> ResultType<bool> {
+    #[cfg(target_os = "windows")]
+    return Ok(super::blocco::bloccato(&super::blocco::leggi()));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return Ok(crate::platform::is_prelogin() || crate::platform::is_locked());
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    Ok(false)
+}
+
+/// Dal controllante dello schermo dell'agente passa solo questo; il resto si
+/// scarta come fuori ambito (`authorized_scope_violation` di
+/// src/server/connection.rs).
+pub fn entrata_ammessa(msg: &Message) -> bool {
+    match msg.union.as_ref() {
+        Some(message::Union::LoginRequest(_))
+        | Some(message::Union::TestDelay(_))
+        | Some(message::Union::MouseEvent(_))
+        | Some(message::Union::PointerDeviceEvent(_))
+        | Some(message::Union::KeyEvent(_)) => true,
+        Some(message::Union::Misc(m)) => match m.union.as_ref() {
+            Some(misc::Union::ChatMessage(_))
+            | Some(misc::Union::CloseReason(_))
+            | Some(misc::Union::SwitchDisplay(_))
+            | Some(misc::Union::CaptureDisplays(_))
+            | Some(misc::Union::RefreshVideo(_))
+            | Some(misc::Union::RefreshVideoDisplay(_))
+            | Some(misc::Union::VideoReceived(_))
+            | Some(misc::Union::AutoAdjustFps(_))
+            | Some(misc::Union::MessageQuery(_))
+            | Some(misc::Union::PluginRequest(_)) => true,
+            Some(misc::Union::Option(o)) => opzioni_ammesse(o) == *o,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Dai servizi del PC (video, cursore, monitor) al controllante dello
+/// schermo dell'agente passa solo questo: niente audio, appunti, file.
+pub fn uscita_ammessa(msg: &Message) -> bool {
+    match msg.union.as_ref() {
+        Some(message::Union::VideoFrame(_))
+        | Some(message::Union::CursorData(_))
+        | Some(message::Union::CursorPosition(_))
+        | Some(message::Union::CursorId(_))
+        | Some(message::Union::PeerInfo(_))
+        | Some(message::Union::TestDelay(_)) => true,
+        Some(message::Union::Misc(m)) => matches!(
+            m.union.as_ref(),
+            Some(misc::Union::SwitchDisplay(_))
+                | Some(misc::Union::CloseReason(_))
+                | Some(misc::Union::ChatMessage(_))
+                | Some(misc::Union::PluginRequest(_))
+                // Non va al controllante: il PC chiude la connessione.
+                | Some(misc::Union::StopService(_))
+        ),
+        _ => false,
+    }
+}
+
+/// Le opzioni dello schermo dell'agente: qualita' del video, decodifiche,
+/// cursore e tastiera come le chiede il controllante; audio e appunti solo
+/// spenti; file, modalita' privacy, blocco dell'input e blocco a fine
+/// sessione solo spenti. Ogni altro campo resta fuori.
+pub fn opzioni_ammesse(o: &OptionMessage) -> OptionMessage {
+    let solo = |v: hbb_common::protobuf::EnumOrUnknown<BoolOption>, ammesso: BoolOption| {
+        if v.enum_value() == Ok(ammesso) {
+            v
+        } else {
+            BoolOption::NotSet.into()
+        }
+    };
+    OptionMessage {
+        image_quality: o.image_quality,
+        custom_image_quality: o.custom_image_quality,
+        custom_fps: o.custom_fps,
+        supported_decoding: o.supported_decoding.clone(),
+        show_remote_cursor: o.show_remote_cursor,
+        follow_remote_cursor: o.follow_remote_cursor,
+        follow_remote_window: o.follow_remote_window,
+        disable_keyboard: o.disable_keyboard,
+        disable_audio: solo(o.disable_audio, BoolOption::Yes),
+        disable_clipboard: solo(o.disable_clipboard, BoolOption::Yes),
+        enable_file_transfer: solo(o.enable_file_transfer, BoolOption::No),
+        privacy_mode: solo(o.privacy_mode, BoolOption::No),
+        block_input: solo(o.block_input, BoolOption::No),
+        lock_after_session_end: solo(o.lock_after_session_end, BoolOption::No),
+        ..Default::default()
     }
 }
 
@@ -228,13 +421,12 @@ mod tests {
 
     #[test]
     fn la_riga_finale_ha_solo_i_conti() {
-        let mut schermo = del_lasciapassare(Some(&valido(Capacita::Schermo { durata: 60 })));
-        conta(true, &mut schermo);
-        conta(false, &mut schermo);
-        conta(true, &mut schermo);
-        let mut nessuno = None;
-        conta(true, &mut nessuno);
-        let s = schermo.unwrap();
+        let mut s = del_lasciapassare(Some(&valido(Capacita::Schermo { durata: 60 }))).unwrap();
+        let ora = s.inizio;
+        s.evento(ora, true, || Ok(false));
+        // La tastiera spenta dal cliente: ricevuto, non eseguito.
+        s.evento(ora, false, || Ok(false));
+        s.evento(ora, true, || Ok(false));
         assert_eq!((s.eventi, s.scartati), (3, 1));
         let fine = s.inizio_ora + chrono::Duration::seconds(75);
         let riga = s.riga_finale("123", fine, MOTIVO_DURATA);
@@ -261,5 +453,190 @@ mod tests {
         assert!(rifiuta_login_ripetuto(false, false, true));
         assert!(rifiuta_login_ripetuto(false, true, true));
         assert!(!rifiuta_login_ripetuto(false, false, false));
+    }
+
+    use hbb_common::{
+        anyhow::anyhow,
+        message_proto::{
+            ChatMessage, Clipboard, FileAction, KeyEvent, Misc, MouseEvent, SupportedDecoding,
+            TerminalAction, VideoFrame,
+        },
+    };
+
+    #[test]
+    fn bloccato_e_libero_solo_al_cambiamento_e_chiuso_nel_dubbio() {
+        let mut s = del_lasciapassare(Some(&valido(Capacita::Schermo { durata: 600 }))).unwrap();
+        let t = s.inizio;
+        let ms = Duration::from_millis;
+        // Libero all'inizio: niente da dire.
+        assert_eq!(s.evento(t, true, || Ok(false)), (true, None));
+        // Entro 500 ms non si rilegge: la lettura non viene chiamata.
+        assert_eq!(
+            s.evento(t + ms(499), true, || panic!("riletto")),
+            (true, None)
+        );
+        // Bloccato: scartato, detto una volta sola.
+        assert_eq!(
+            s.evento(t + ms(500), true, || Ok(true)),
+            (false, Some(true))
+        );
+        assert_eq!(
+            s.evento(t + ms(600), true, || panic!("riletto")),
+            (false, None)
+        );
+        assert_eq!(s.aggiorna(t + ms(1000), || Ok(true)), (true, None));
+        // Libero di nuovo: detto al cambiamento.
+        assert_eq!(s.aggiorna(t + ms(1500), || Ok(false)), (false, Some(false)));
+        assert_eq!(s.evento(t + ms(1600), true, || Ok(true)), (true, None));
+        // Un errore della lettura vale bloccato.
+        assert_eq!(
+            s.evento(t + ms(2000), true, || Err(anyhow!("x"))),
+            (false, Some(true))
+        );
+        assert_eq!(s.aggiorna(t + ms(2500), || Err(anyhow!("x"))), (true, None));
+        assert_eq!(s.aggiorna(t + ms(3000), || Ok(false)), (false, Some(false)));
+        assert_eq!((s.eventi, s.scartati), (6, 3));
+    }
+
+    fn misc(f: impl FnOnce(&mut Misc)) -> Message {
+        let mut m = Misc::new();
+        f(&mut m);
+        let mut msg = Message::new();
+        msg.set_misc(m);
+        msg
+    }
+
+    #[test]
+    fn dal_controllante_solo_cio_che_e_ammesso() {
+        let mut ammessi = vec![
+            Message::new(),
+            misc(|m| m.set_chat_message(ChatMessage::new())),
+            misc(|m| m.set_close_reason("x".into())),
+            misc(|m| m.set_refresh_video(true)),
+            misc(|m| m.set_video_received(true)),
+            misc(|m| m.set_plugin_request(Default::default())),
+            misc(|m| m.set_switch_display(Default::default())),
+            misc(|m| m.set_capture_displays(Default::default())),
+            misc(|m| m.set_message_query(Default::default())),
+            misc(|m| m.set_option(OptionMessage::new())),
+        ];
+        ammessi[0].set_mouse_event(MouseEvent::new());
+        let mut tasto = Message::new();
+        tasto.set_key_event(KeyEvent::new());
+        ammessi.push(tasto);
+        let mut latenza = Message::new();
+        latenza.set_test_delay(Default::default());
+        ammessi.push(latenza);
+        for m in &ammessi {
+            assert!(entrata_ammessa(m), "{m:?}");
+        }
+        let mut fuori = vec![
+            misc(|m| m.set_toggle_privacy_mode(Default::default())),
+            misc(|m| m.set_restart_remote_device(true)),
+            misc(|m| m.set_switch_sides_request(Default::default())),
+            misc(|m| m.set_client_record_status(true)),
+            misc(|m| m.set_change_display_resolution(Default::default())),
+            misc(|m| m.set_toggle_virtual_display(Default::default())),
+            misc(|m| m.set_elevation_request(Default::default())),
+            misc(|_| {}),
+        ];
+        for f in [
+            |m: &mut Message| m.set_clipboard(Clipboard::new()),
+            |m: &mut Message| m.set_multi_clipboards(Default::default()),
+            |m: &mut Message| m.set_file_action(FileAction::new()),
+            |m: &mut Message| m.set_audio_frame(Default::default()),
+            |m: &mut Message| m.set_voice_call_request(Default::default()),
+            |m: &mut Message| m.set_terminal_action(TerminalAction::new()),
+            |m: &mut Message| m.set_screenshot_request(Default::default()),
+            |m: &mut Message| m.set_cliprdr(Default::default()),
+        ] {
+            let mut m = Message::new();
+            f(&mut m);
+            fuori.push(m);
+        }
+        fuori.push(Message::new());
+        for m in &fuori {
+            assert!(!entrata_ammessa(m), "{m:?}");
+        }
+        // Le opzioni: video e cursore si', audio e appunti solo spenti.
+        let mut o = OptionMessage::new();
+        o.custom_fps = 30;
+        o.supported_decoding = Some(SupportedDecoding::new()).into();
+        o.show_remote_cursor = BoolOption::Yes.into();
+        o.disable_audio = BoolOption::Yes.into();
+        o.privacy_mode = BoolOption::No.into();
+        assert!(entrata_ammessa(&misc(|m| m.set_option(o.clone()))));
+        for f in [
+            |o: &mut OptionMessage| o.disable_audio = BoolOption::No.into(),
+            |o: &mut OptionMessage| o.disable_clipboard = BoolOption::No.into(),
+            |o: &mut OptionMessage| o.enable_file_transfer = BoolOption::Yes.into(),
+            |o: &mut OptionMessage| o.privacy_mode = BoolOption::Yes.into(),
+            |o: &mut OptionMessage| o.block_input = BoolOption::Yes.into(),
+            |o: &mut OptionMessage| o.lock_after_session_end = BoolOption::Yes.into(),
+            |o: &mut OptionMessage| o.terminal_persistent = BoolOption::Yes.into(),
+            |o: &mut OptionMessage| o.show_my_cursor = BoolOption::Yes.into(),
+            |o: &mut OptionMessage| o.disable_camera = BoolOption::No.into(),
+        ] {
+            let mut fuori = o.clone();
+            f(&mut fuori);
+            assert!(
+                !entrata_ammessa(&misc(|m| m.set_option(fuori.clone()))),
+                "{fuori:?}"
+            );
+            // Nel login il campo si toglie, il resto resta.
+            let filtrate = opzioni_ammesse(&fuori);
+            assert!(entrata_ammessa(&misc(|m| m.set_option(filtrate.clone()))));
+            assert_eq!(
+                (filtrate.custom_fps, filtrate.show_remote_cursor),
+                (30, o.show_remote_cursor)
+            );
+            assert_eq!(filtrate.supported_decoding, o.supported_decoding);
+        }
+    }
+
+    #[test]
+    fn verso_il_controllante_solo_cio_che_e_ammesso() {
+        let mut video = Message::new();
+        video.set_video_frame(VideoFrame::new());
+        let mut cursore = Message::new();
+        cursore.set_cursor_position(Default::default());
+        for m in [
+            video,
+            cursore,
+            misc(|m| m.set_switch_display(Default::default())),
+            misc(|m| m.set_plugin_request(Default::default())),
+            misc(|m| m.set_stop_service(true)),
+        ] {
+            assert!(uscita_ammessa(&m), "{m:?}");
+        }
+        let mut audio = Message::new();
+        audio.set_audio_frame(Default::default());
+        let mut appunti = Message::new();
+        appunti.set_multi_clipboards(Default::default());
+        let mut file = Message::new();
+        file.set_cliprdr(Default::default());
+        for m in [
+            audio,
+            appunti,
+            file,
+            misc(|m| m.set_audio_format(Default::default())),
+            misc(|m| m.set_back_notification(Default::default())),
+            misc(|m| m.set_uac(true)),
+            Message::new(),
+        ] {
+            assert!(!uscita_ammessa(&m), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn i_permessi_spenti_restano_spenti() {
+        for nome in PERMESSI_SPENTI {
+            assert!(permesso_negato(true, nome, true));
+            assert!(!permesso_negato(true, nome, false));
+            assert!(!permesso_negato(false, nome, true));
+        }
+        // La tastiera la spegne e la riaccende il cliente.
+        assert!(!permesso_negato(true, "keyboard", true));
+        assert!(!permesso_negato(true, "keyboard", false));
     }
 }

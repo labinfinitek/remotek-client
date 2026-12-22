@@ -2175,7 +2175,7 @@ assegnazioni += [a for a in re.findall(r"^\s*amministratore_scelto: (\w+),$", c,
 falsi = [a for a in assegnazioni if a == "false"]
 scelte = re.findall(r"ipc::Data::RemotekSceltaAmministratore => \{\s*conn\.amministratore_scelto = crate::remotek::scelta_terminale::scelta\(\s*crate::remotek::lasciapassare::amministratore\(conn\.lasciapassare\.as_ref\(\)\),\s*conn\.terminal,\s*crate::remotek::scelta_terminale::pc\(\),\s*conn\.authorized,", c)
 # Caso 3: l'unico altro vero, solo dentro il ramo non presidiato del login.
-non_presidiati = re.findall(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*self\.terminal,\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.amministratore_scelto = true;", c)
+non_presidiati = re.findall(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.amministratore_scelto = true;", c)
 if len(scelte) != 1 or len(non_presidiati) != 1 or len(assegnazioni) != len(falsi) + 2:
     guai.append("%s: amministratore_scelto diventa vero fuori da RemotekSceltaAmministratore (scelta_terminale::scelta con conn.authorized) e dal ramo non presidiato (assegnazioni: %s)" % (C, " | ".join(assegnazioni)))
 if not re.search(r"self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(any\(target_os = \"android\", target_os = \"ios\"\)\)\)\]\s*self\.azzera_token_terminale\(\);\s*match lr\.union", c) or not re.search(r"self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(any\(target_os = \"android\", target_os = \"ios\"\)\)\)\]\s*self\.azzera_token_terminale\(\);\s*self\.from_switch = true;", c):
@@ -2304,8 +2304,8 @@ if not abil or not re.fullmatch(r"\s*match HARD_SETTINGS\.read\(\) \{\s*Ok\(fiss
     guai.append("%s: abilitato non legge piu' solo HARD_SETTINGS (spento se il lock non si prende)" % N)
 if not re.search(r"pub fn abilitato_da\(fisse: &HashMap<String, String>\) -> bool \{\s*fisse\.get\(CHIAVE\)\.map_or\(false, \|v\| v == VALORE\)\s*\}", n):
     guai.append("%s: abilitato_da non confronta piu' la chiave col solo valore non-presidiato" % N)
-if not re.search(r"pub fn senza_clic\([^)]*\) -> bool \{\s*let nella_sua_connessione = match ammesso_dall_elenco \{\s*Ammesso::No => false,\s*Ammesso::Terminale => terminale,\s*Ammesso::Tunnel => !terminale,\s*\};\s*abilitato && nella_sua_connessione && windows_installato\s*\}", n):
-    guai.append("%s: senza_clic non e' piu' l'AND di abilitato, ammesso dall'elenco nella sua connessione (terminale ed exec sul terminale, il tunnel fuori) e Windows installato" % N)
+if not re.search(r"pub fn senza_clic\([^)]*\) -> bool \{\s*let nella_sua_connessione = match ammesso_dall_elenco \{\s*Ammesso::No => false,\s*Ammesso::Terminale => connessione == Connessione::Terminale,\s*Ammesso::Tunnel => connessione == Connessione::PortForward,\s*Ammesso::Schermo => connessione == Connessione::Controllo,\s*\};\s*abilitato && nella_sua_connessione && windows_installato\s*\}", n):
+    guai.append("%s: senza_clic non e' piu' l'AND di abilitato, ammesso dall'elenco nella sua connessione (terminale ed exec sul terminale, il tunnel sul port forward, lo schermo sul controllo) e Windows installato" % N)
 if not re.search(r"pub fn rifiuta_prelogin\(prelogin: bool, senza_clic: bool\) -> bool \{\s*prelogin && !senza_clic\s*\}", n):
     guai.append("%s: rifiuta_prelogin non e' piu' prelogin && !senza_clic (il rifiuto da prelogin deve saltare solo il caso 3)" % N)
 if not re.search(r"pub fn vista_al_cm\(prelogin: bool\) -> bool \{\s*!prelogin\s*\}", n):
@@ -2322,7 +2322,7 @@ for radice, _, file in os.walk("flutter/lib"):
             guai.append("%s: la chiave remotek-agente compare nell'interfaccia" % p)
 C = "src/server/connection.rs"
 c = codice(C)
-rami = re.findall(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*self\.terminal,\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.amministratore_scelto = true;\s*if !self\.send_logon_response_and_keep_alive\(\)\.await \{\s*return false;\s*\}\s*if self\.authorized \{\s*if let Some\(v\) = self\.lasciapassare\.as_ref\(\) \{\s*crate::remotek::non_presidiato::registra\(&v\.agente, &v\.tecnico, &lr\.my_id\);\s*\}\s*\}\s*self\.try_start_cm\(lr\.my_id, lr\.my_name, self\.authorized\);\s*return true;\s*\}\s*if \(password::approve_mode\(\) == ApproveMode::Click", c)
+rami = re.findall(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.amministratore_scelto = true;\s*if !self\.send_logon_response_and_keep_alive\(\)\.await \{\s*return false;\s*\}\s*if self\.authorized \{\s*if let Some\(v\) = self\.lasciapassare\.as_ref\(\) \{\s*crate::remotek::non_presidiato::registra\(&v\.agente, &v\.tecnico, &lr\.my_id\);\s*\}\s*\}\s*self\.try_start_cm\(lr\.my_id, lr\.my_name, self\.authorized\);\s*return true;\s*\}\s*if \(password::approve_mode\(\) == ApproveMode::Click", c)
 # senza_clic compare tre volte: il ramo del login, l'eccezione al rifiuto da
 # prelogin nel login, e il SelfUser del caso 3 in fill_terminal_user_token.
 if len(rami) != 1 or c.count("non_presidiato::senza_clic(") != 3:
@@ -2330,13 +2330,13 @@ if len(rami) != 1 or c.count("non_presidiato::senza_clic(") != 3:
 # ADR-0028, caso 3: i due rifiuti da is_prelogin non valgono per il caso 3, e
 # solo per quello. Nel login il rifiuto passa da rifiuta_prelogin con la stessa
 # senza_clic; se manca o dipende da altro, qui si ferma.
-if not re.search(r"if self\.terminal\s*&& lr\.os_login\.username\.trim\(\)\.is_empty\(\)\s*&& crate::remotek::non_presidiato::rifiuta_prelogin\(\s*crate::platform::is_prelogin\(\),\s*crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*self\.terminal,\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\),?\s*\)\s*\{", c):
+if not re.search(r"if self\.terminal\s*&& lr\.os_login\.username\.trim\(\)\.is_empty\(\)\s*&& crate::remotek::non_presidiato::rifiuta_prelogin\(\s*crate::platform::is_prelogin\(\),\s*crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\),?\s*\)\s*\{", c):
     guai.append("%s: il rifiuto da prelogin nel login non passa da rifiuta_prelogin con senza_clic (deve saltare solo il caso 3)" % C)
 riempi = re.search(r"^    fn fill_terminal_user_token\(&mut self, username: &str, password: &str\) -> Option<&'static str> \{\n(.*?)^    \}$", c, re.M | re.S)
 corpo = riempi.group(1) if riempi else ""
 # Nel fill il SelfUser del caso 3 precede il rifiuto da prelogin, cosi' l'agente
 # parte anche senza nessuno alla console; il caso 2 resta sotto, invariato.
-caso3 = re.search(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*self\.terminal,\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.terminal_user_token = Some\(TerminalUserToken::SelfUser\);\s*return None;\s*\}", corpo)
+caso3 = re.search(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.terminal_user_token = Some\(TerminalUserToken::SelfUser\);\s*return None;\s*\}", corpo)
 prelogin = corpo.find("if crate::platform::is_prelogin()")
 if not caso3 or prelogin == -1 or caso3.start() >= prelogin:
     guai.append("%s: in fill_terminal_user_token il SelfUser del caso 3 (senza_clic) non precede il rifiuto da prelogin" % C)
@@ -2549,7 +2549,7 @@ for nome, attese in (("scelta_terminale::scelta", 1), ("scelta_terminale::come_a
     buone = [a for a in chiamate if re.fullmatch(AMM, a.strip())]
     if len(chiamate) != attese or len(buone) != attese:
         guai.append("%s: %s non decide col modo amministratore (chiamate: %s)" % (C, nome, " | ".join(a.strip() for a in chiamate)))
-senza = re.findall(r"non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*(.*?),\s*self\.terminal,", c, re.S)
+senza = re.findall(r"non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*(.*?),\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),", c, re.S)
 if len(senza) != 3 or any(re.sub(r",\)", ")", re.sub(r"\s", "", a)) != "crate::remotek::non_presidiato::senza_clic_per(self.lasciapassare.as_ref())" for a in senza):
     guai.append("%s: senza_clic non passa da non_presidiato::senza_clic_per (chiamate: %s)" % (C, " | ".join(" ".join(a.split()) for a in senza)))
 if not re.search(r"lasciapassare::audit\(\s*&mut audit,\s*self\.lasciapassare\.as_ref\(\),", c):
@@ -2561,8 +2561,9 @@ if not re.search(r"pub fn amministratore\(valido: Option<&Valido>\) -> bool \{\s
     guai.append("%s: amministratore non guarda piu' solo il modo amministratore" % L)
 N = "src/remotek/non_presidiato.rs"
 # ADR-0036: il tunnel esce prima, solo col nome `tunnel` e tutte le sue porte
-# nell'elenco firmato; terminale ed exec solo da amministratore.
-if not re.search(r"pub fn ammesso_senza_clic\(valido: Option<&Valido>, elenco: &Elenco, porte: &Porte\) -> Ammesso \{\s*if let Some\(Capacita::Tunnel \{ porte: chieste, \.\. \}\) = valido\.map\(\|v\| &v\.capacita\) \{\s*let nominato = matches!\(elenco, Elenco::Nomi\(nomi\) if nomi\.contains\(\"tunnel\"\)\);\s*let elencate =\s*matches!\(porte, Porte::Elenco\(ammesse\) if chieste\.iter\(\)\.all\(\|p\| ammesse\.contains\(p\)\)\);\s*return if nominato && elencate \{\s*Ammesso::Tunnel\s*\} else \{\s*Ammesso::No\s*\};\s*\}\s*let Some\(v\) = valido\.filter\(\|v\| v\.modo == Modo::Amministratore\) else \{\s*return Ammesso::No;\s*\};", codice(N)):
+# nell'elenco firmato; terminale ed exec solo da amministratore. ADR-0039: lo
+# schermo esce per primo, solo col nome `schermo` nell'elenco firmato.
+if not re.search(r"pub fn ammesso_senza_clic\(valido: Option<&Valido>, elenco: &Elenco, porte: &Porte\) -> Ammesso \{\s*if let Some\(Capacita::Schermo \{ \.\. \}\) = valido\.map\(\|v\| &v\.capacita\) \{\s*return if matches!\(elenco, Elenco::Nomi\(nomi\) if nomi\.contains\(\"schermo\"\)\) \{\s*Ammesso::Schermo\s*\} else \{\s*Ammesso::No\s*\};\s*\}\s*if let Some\(Capacita::Tunnel \{ porte: chieste, \.\. \}\) = valido\.map\(\|v\| &v\.capacita\) \{\s*let nominato = matches!\(elenco, Elenco::Nomi\(nomi\) if nomi\.contains\(\"tunnel\"\)\);\s*let elencate =\s*matches!\(porte, Porte::Elenco\(ammesse\) if chieste\.iter\(\)\.all\(\|p\| ammesse\.contains\(p\)\)\);\s*return if nominato && elencate \{\s*Ammesso::Tunnel\s*\} else \{\s*Ammesso::No\s*\};\s*\}\s*let Some\(v\) = valido\.filter\(\|v\| v\.modo == Modo::Amministratore\) else \{\s*return Ammesso::No;\s*\};", codice(N)):
     guai.append("%s: ammesso_senza_clic non vale piu' solo per il lasciapassare da amministratore, o il tunnel non vuole piu' il nome e tutte le porte nell'elenco firmato" % N)
 S = "src/remotek/scelta_terminale.rs"
 if not re.search(r"if !terminale \|\| !pc\.amministratore\(\) \|\| !lasciapassare::amministratore\(valido\) \{\s*return None;", codice(S)):
@@ -2654,7 +2655,7 @@ guai = []
 C = "src/server/connection.rs"
 c = codice(C)
 PER = r"crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\)"
-punti = re.findall(r"crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*%s,\s*self\.terminal,\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\)" % PER, c)
+punti = re.findall(r"crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*%s,\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\)" % PER, c)
 if len(punti) != 3 or c.count("non_presidiato::senza_clic_per(") != 3:
     guai.append("%s: i tre senza_clic (rifiuto da prelogin, login, fill_terminal_user_token) non decidono tutti con non_presidiato::senza_clic_per(self.lasciapassare.as_ref())" % C)
 N = "src/remotek/non_presidiato.rs"
@@ -3015,7 +3016,10 @@ fi
 # tecnico resta); nel controllo normale un lasciapassare che non e' di schermo
 # valido rifiuta il login, mai upstream; la durata si conta
 # dall'autorizzazione e la chiude il timer; la riga finale esce da on_close;
-# il terminale scarta il lasciapassare di schermo.
+# il terminale scarta il lasciapassare di schermo. Dalla MR 2: dal
+# controllante e dai servizi solo cio' che e' elencato, le opzioni filtrate, i
+# permessi spenti che il CM non riaccende, l'input che passa da leggi_blocco e
+# le richieste remotek.* col loro ramo, separato da quelli di upstream.
 esito_schermo=$(python3 - <<'PY'
 import re
 def codice(f):
@@ -3029,7 +3033,7 @@ if not re.search(r"if tunnel\(valido\.as_ref\(\)\) \|\| schermo\(valido\.as_ref\
     guai.append("%s: per_il_terminale non scarta piu' il lasciapassare di schermo" % L)
 C = "src/server/connection.rs"
 c = codice(C)
-if not re.search(r"match crate::remotek::schermo::login_controllo\(lasciapassare, \|l\| \{\s*crate::remotek::lasciapassare::verifica_login\(l, &self\.lr\.my_id\)\s*\}\) \{\s*crate::remotek::schermo::LoginControllo::Schermo\(v\) => self\.lasciapassare = Some\(v\),\s*crate::remotek::schermo::LoginControllo::Rifiuto => \{\s*self\.send_login_error\(crate::remotek::schermo::RIFIUTO_LOGIN\)\.await;\s*sleep\(1\.\)\.await;\s*return false;\s*\}\s*crate::remotek::schermo::LoginControllo::Normale => \{\}\s*\}\s*if !self\.check_privacy_mode_on\(\)\.await \{", c):
+if not re.search(r"match crate::remotek::schermo::login_controllo\(lasciapassare, \|l\| \{\s*crate::remotek::lasciapassare::verifica_login\(l, &self\.lr\.my_id\)\s*\}\) \{\s*crate::remotek::schermo::LoginControllo::Schermo\(v\) => \{\s*self\.lasciapassare = Some\(v\);\s*\(self\.clipboard, self\.audio, self\.file, self\.restart, self\.recording, self\.block_input, self\.privacy_mode\) =\s*\(false, false, false, false, false, false, false\);\s*\}\s*crate::remotek::schermo::LoginControllo::Rifiuto => \{\s*self\.send_login_error\(crate::remotek::schermo::RIFIUTO_LOGIN\)\.await;\s*sleep\(1\.\)\.await;\s*return false;\s*\}\s*crate::remotek::schermo::LoginControllo::Normale => \{\}\s*\}\s*if !self\.check_privacy_mode_on\(\)\.await \{", c):
     guai.append("%s: il login di controllo non passa da schermo::login_controllo (schermo, rifiuto, upstream)" % C)
 if not re.search(r"let con_lasciapassare = lasciapassare\.is_some\(\);\s*if primo_login \{\s*self\.lasciapassare_al_primo_login = con_lasciapassare;\s*\}", c) or not re.search(r"_ => \{\s*if crate::remotek::schermo::rifiuta_login_ripetuto\(primo_login, self\.lasciapassare_al_primo_login, con_lasciapassare\) \{\s*log::warn!\([^;]*\);\s*self\.send_login_error\(crate::remotek::schermo::RIFIUTO_LOGIN\)\.await;\s*sleep\(1\.\)\.await;\s*return false;\s*\}\s*match crate::remotek::schermo::login_controllo", c):
     guai.append("%s: un login di controllo ripetuto con un lasciapassare non si rifiuta (schermo::rifiuta_login_ripetuto)" % C)
@@ -3039,8 +3043,24 @@ if not re.search(r"if conn\.schermo\.as_ref\(\)\.is_some_and\(\|s\| s\.scaduto\(
     guai.append("%s: lo schermo dell'agente non si chiude alla fine della durata" % C)
 if not re.search(r"crate::remotek::schermo::registra_fine\(self\.schermo\.as_ref\(\), &self\.lr\.my_id, reason\);", c):
     guai.append("%s: on_close non scrive la riga finale dello schermo dell'agente" % C)
-if len(re.findall(r"crate::remotek::schermo::conta\(self\.peer_keyboard_enabled\(\), &mut self\.schermo\);", c)) != 3:
-    guai.append("%s: gli eventi di mouse e tastiera dello schermo non si contano nei tre rami" % C)
+if len(re.findall(r"if !self\.input_dello_schermo\(\)\.await \{\s*return true;\s*\}", c)) != 3:
+    guai.append("%s: gli eventi di mouse e tastiera dello schermo non passano da input_dello_schermo nei tre rami" % C)
+# ADR-0039, fase B, MR 2: cosa passa e il blocco dell'input.
+if not re.search(r"if self\.schermo\.is_some\(\) \{\s*return \(!crate::remotek::schermo::entrata_ammessa\(msg\)\)\.then\(\|\| Self::message_family\(msg\)\);\s*\}\s*Self::authorized_message_scope_violation\(conn_type, msg\)", c):
+    guai.append("%s: lo schermo dell'agente non passa da schermo::entrata_ammessa" % C)
+if not re.search(r"if conn\.schermo\.is_some\(\) && !crate::remotek::schermo::uscita_ammessa\(&msg\) \{\s*continue;\s*\}\s*match &msg\.union \{\s*Some\(message::Union::Misc\(m\)\) => \{\s*match &m\.union \{\s*Some\(misc::Union::StopService", c):
+    guai.append("%s: verso lo schermo dell'agente i servizi non passano da schermo::uscita_ammessa" % C)
+if not re.search(r"let option = match self\.schermo \{\s*Some\(_\) => crate::remotek::schermo::opzioni_ammesse\(&option\),\s*None => option,\s*\};", c):
+    guai.append("%s: le opzioni del login dello schermo non passano da schermo::opzioni_ammesse" % C)
+if not re.search(r"if crate::remotek::schermo::permesso_negato\(crate::remotek::lasciapassare::schermo\(conn\.lasciapassare\.as_ref\(\)\), &name, enabled\) \{", c):
+    guai.append("%s: il CM puo' riaccendere i permessi spenti dello schermo dell'agente" % C)
+if not re.search(r"let \(passa, annuncio\) = s\.evento\(std::time::Instant::now\(\), eseguibile, crate::remotek::schermo::leggi_blocco\);", c):
+    guai.append("%s: l'input dello schermo non guarda schermo::leggi_blocco" % C)
+S2 = codice("src/remotek/schermo.rs").split("#[cfg(test)]")[0]
+if not re.search(r"#\[cfg\(target_os = \"windows\"\)\]\s*return Ok\(super::blocco::bloccato\(&super::blocco::leggi\(\)\)\);", S2) or "desktop_changed" in S2:
+    guai.append("src/remotek/schermo.rs: leggi_blocco su Windows non passa da blocco::leggi e blocco::bloccato (illeggibile = bloccato)")
+if len(re.findall(r"Some\(misc::Union::PluginRequest\(p\)\) if crate::remotek::richieste::nostra\(&p\.id\) =>", c)) != 1 or len(re.findall(r"Some\(misc::Union::PluginRequest\(p\)\) if crate::remotek::richieste::nostra\(&p\.id\) =>", codice("src/client/io_loop.rs"))) != 1:
+    guai.append("%s: le richieste remotek.* non hanno il loro ramo separato (connection.rs, io_loop.rs)" % C)
 S = "src/remotek/scelta_terminale.rs"
 s = codice(S).split("#[cfg(test)]")[0]
 m = re.search(r"pub fn testo_schermo\(.*?\n\}\n", s, re.S)
@@ -3050,7 +3070,7 @@ print("\n".join(guai))
 PY
 ) || esito_schermo="${esito_schermo:-}"$'\n'"controllo dello schermo dell'agente non eseguito: python3 terminato con errore"
 if [ -z "$esito_schermo" ]; then
-  ok "schermo dell'agente solo col lasciapassare di schermo, tolto dal login di controllo solo con la sua forma, rifiuto senza ripiego anche nei login ripetuti, durata dall'autorizzazione e riga finale (ADR-0039, fase B)"
+  ok "schermo dell'agente solo col lasciapassare di schermo, tolto dal login di controllo solo con la sua forma, rifiuto senza ripiego anche nei login ripetuti, durata dall'autorizzazione e riga finale, elenchi di cio' che passa, input bloccato alla schermata di blocco (ADR-0039, fase B)"
 else
   while IFS= read -r r; do
     [ -n "$r" ] && errore "$r"

@@ -746,6 +746,13 @@ impl Connection {
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
                             log::info!("Change permission {} -> {}", name, enabled);
+                            // Remotek (ADR-0039, fase B): i permessi spenti dello schermo dell'agente restano spenti
+                            // (il CM riporta indietro l'interruttore solo per privacy_mode).
+                            if crate::remotek::schermo::permesso_negato(crate::remotek::lasciapassare::schermo(conn.lasciapassare.as_ref()), &name, enabled) {
+                                log::warn!("permesso {} per lo schermo dell'agente: resta spento", name);
+                                conn.send_to_cm(ipc::Data::SwitchPermission { name, enabled: false });
+                                continue;
+                            }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
                                 conn.send_permission(Permission::Keyboard, enabled).await;
@@ -860,7 +867,8 @@ impl Connection {
                         }
                         #[cfg(target_os = "windows")]
                         ipc::Data::ClipboardFile(clip) => {
-                            if !conn.is_remote() {
+                            // Remotek (ADR-0039, fase B): mai file allo schermo dell'agente.
+                            if !conn.is_remote() || crate::remotek::lasciapassare::schermo(conn.lasciapassare.as_ref()) {
                                 continue;
                             }
                             match clip {
@@ -1040,6 +1048,11 @@ impl Connection {
                             _ => {}
                         }
                     }
+                    // Remotek (ADR-0039, fase B): allo schermo dell'agente solo cio' che e' ammesso,
+                    // prima di ogni ramo che manda.
+                    if conn.schermo.is_some() && !crate::remotek::schermo::uscita_ammessa(&msg) {
+                        continue;
+                    }
                     match &msg.union {
                         Some(message::Union::Misc(m)) => {
                             match &m.union {
@@ -1117,6 +1130,10 @@ impl Connection {
                         conn.send_close_reason_no_retry(crate::remotek::schermo::MOTIVO_DURATA).await;
                         conn.on_close(crate::remotek::schermo::MOTIVO_DURATA, false).await;
                         break;
+                    }
+                    // Remotek (ADR-0039, fase B): il blocco dell'input dello schermo, detto al cambiamento.
+                    if let Some(bloccato) = conn.schermo.as_mut().and_then(|s| s.aggiorna(std::time::Instant::now(), crate::remotek::schermo::leggi_blocco).1) {
+                        conn.send(crate::remotek::richieste::stato_input(bloccato)).await;
                     }
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                     if let Some(t) = conn.trascrizione.as_mut() {
@@ -2144,6 +2161,20 @@ impl Connection {
         self.keyboard && !self.disable_keyboard
     }
 
+    // Remotek (ADR-0039, fase B): un evento di mouse o tastiera dello schermo dell'agente passa
+    // solo con l'input libero (src/remotek/schermo.rs); il cambiamento va al CLI.
+    async fn input_dello_schermo(&mut self) -> bool {
+        let eseguibile = self.peer_keyboard_enabled();
+        let Some(s) = self.schermo.as_mut() else {
+            return true;
+        };
+        let (passa, annuncio) = s.evento(std::time::Instant::now(), eseguibile, crate::remotek::schermo::leggi_blocco);
+        if let Some(bloccato) = annuncio {
+            self.send(crate::remotek::richieste::stato_input(bloccato)).await;
+        }
+        passa
+    }
+
     fn clipboard_enabled(&self) -> bool {
         self.clipboard && !self.disable_clipboard
     }
@@ -2847,7 +2878,13 @@ impl Connection {
                     match crate::remotek::schermo::login_controllo(lasciapassare, |l| {
                         crate::remotek::lasciapassare::verifica_login(l, &self.lr.my_id)
                     }) {
-                        crate::remotek::schermo::LoginControllo::Schermo(v) => self.lasciapassare = Some(v),
+                        crate::remotek::schermo::LoginControllo::Schermo(v) => {
+                            self.lasciapassare = Some(v);
+                            // Remotek (ADR-0039, fase B): i permessi che lo schermo dell'agente non ha
+                            // (schermo::PERMESSI_SPENTI), prima che il CM li mostri.
+                            (self.clipboard, self.audio, self.file, self.restart, self.recording, self.block_input, self.privacy_mode) =
+                                (false, false, false, false, false, false, false);
+                        }
                         crate::remotek::schermo::LoginControllo::Rifiuto => {
                             self.send_login_error(crate::remotek::schermo::RIFIUTO_LOGIN).await;
                             sleep(1.).await;
@@ -2881,7 +2918,7 @@ impl Connection {
                         crate::remotek::non_presidiato::senza_clic_per(
                             self.lasciapassare.as_ref(),
                         ),
-                        self.terminal,
+                        crate::remotek::non_presidiato::connessione(&self.lr),
                         crate::remotek::scelta_terminale::windows_installato(),
                     ),
                 )
@@ -2982,7 +3019,7 @@ impl Connection {
             if crate::remotek::non_presidiato::senza_clic(
                 crate::remotek::non_presidiato::abilitato(),
                 crate::remotek::non_presidiato::senza_clic_per(self.lasciapassare.as_ref()),
-                self.terminal,
+                crate::remotek::non_presidiato::connessione(&self.lr),
                 crate::remotek::scelta_terminale::windows_installato(),
             ) {
                 self.amministratore_scelto = true;
@@ -3185,8 +3222,10 @@ impl Connection {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
-                    // Remotek (ADR-0039, fase B): i conti della riga finale dello schermo.
-                    crate::remotek::schermo::conta(self.peer_keyboard_enabled(), &mut self.schermo);
+                    // Remotek (ADR-0039, fase B): con l'input bloccato l'evento dello schermo si scarta.
+                    if !self.input_dello_schermo().await {
+                        return true;
+                    }
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     if let Err(e) = call_main_service_pointer_input("mouse", me.mask, me.x, me.y) {
                         log::debug!("call_main_service_pointer_input fail:{}", e);
@@ -3226,8 +3265,10 @@ impl Connection {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
-                    // Remotek (ADR-0039, fase B): i conti della riga finale dello schermo.
-                    crate::remotek::schermo::conta(self.peer_keyboard_enabled(), &mut self.schermo);
+                    // Remotek (ADR-0039, fase B): con l'input bloccato l'evento dello schermo si scarta.
+                    if !self.input_dello_schermo().await {
+                        return true;
+                    }
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     if let Err(e) = match pde.union {
                         Some(pointer_device_event::Union::TouchEvent(touch)) => match touch.union {
@@ -3325,8 +3366,10 @@ impl Connection {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
-                    // Remotek (ADR-0039, fase B): i conti della riga finale dello schermo.
-                    crate::remotek::schermo::conta(self.peer_keyboard_enabled(), &mut self.schermo);
+                    // Remotek (ADR-0039, fase B): con l'input bloccato l'evento dello schermo si scarta.
+                    if !self.input_dello_schermo().await {
+                        return true;
+                    }
                     if self.peer_keyboard_enabled() {
                         if is_enter(&me) {
                             CLICK_TIME.store(get_time(), Ordering::SeqCst);
@@ -3913,6 +3956,12 @@ impl Connection {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }
+                    // Remotek (ADR-0039, fase B): le richieste nostre, smistate per id; il resto come oggi.
+                    Some(misc::Union::PluginRequest(p)) if crate::remotek::richieste::nostra(&p.id) => {
+                        if let Some(m) = crate::remotek::richieste::dal_controllante(&p.id, &p.content, &self.lr.my_id) {
+                            self.send(m).await;
+                        }
+                    }
                     #[cfg(all(feature = "flutter", feature = "plugin_framework"))]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::PluginRequest(p)) => {
@@ -4057,7 +4106,7 @@ impl Connection {
         if crate::remotek::non_presidiato::senza_clic(
             crate::remotek::non_presidiato::abilitato(),
             crate::remotek::non_presidiato::senza_clic_per(self.lasciapassare.as_ref()),
-            self.terminal,
+            crate::remotek::non_presidiato::connessione(&self.lr),
             crate::remotek::scelta_terminale::windows_installato(),
         ) {
             self.terminal_user_token = Some(TerminalUserToken::SelfUser);
@@ -5737,6 +5786,10 @@ impl Connection {
         let Some(conn_type) = self.authed_conn_type() else {
             return (!Self::is_connection_housekeeping_message(msg)).then_some("session.auth_type");
         };
+        // Remotek (ADR-0039, fase B): lo schermo dell'agente ha il suo elenco di cio' che e' ammesso.
+        if self.schermo.is_some() {
+            return (!crate::remotek::schermo::entrata_ammessa(msg)).then(|| Self::message_family(msg));
+        }
         Self::authorized_message_scope_violation(conn_type, msg)
     }
 
@@ -5750,6 +5803,11 @@ impl Connection {
                 "Dropping scoped login options because authorized connection type is unknown"
             );
             return;
+        };
+        // Remotek (ADR-0039, fase B): allo schermo dell'agente solo le opzioni ammesse.
+        let option = match self.schermo {
+            Some(_) => crate::remotek::schermo::opzioni_ammesse(&option),
+            None => option,
         };
         let (scoped, violation) = Self::scoped_login_option(conn_type, &option);
         if let Some(message) = violation {

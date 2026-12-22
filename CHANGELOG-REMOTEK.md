@@ -11,6 +11,16 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+## [remotek-1.4.9-15] - 2026-12-22
+Base upstream: RustDesk 1.4.9, con le stesse due correzioni di RustDesk 1.5.0
+del -4. Exe e `remotek-cli.exe` firmati da INFINITEK S.R.L. come il -14.
+Sorgenti al tag `remotek-1.4.9-15` di remotek-client e remotek-hbb-common
+(hbb_common `643ee42`, lo stesso dal -6). **Per chi installa**: niente cambia
+verso il -14 per tunnel, terminale, exec e `custom.txt`. Lo schermo
+dell'agente (ADR-0039) si usa solo sulle macchine Infinitek autorizzate, non
+sui PC dei clienti; senza clic entra solo dove la configurazione firmata
+elenca `schermo`, e vuole l'API 0.15.0 o successiva.
+
 ### Aggiunto
 - `remotek-cli schermo <ID>` (ADR-0039, fase A, solo Linux): una sessione di controllo normale col PC, accettata dal cliente come per un tecnico, per l'agente che lavora sullo schermo; solo verso gli ID del file `--ammessi`; il pilota chiede da un socket Unix lo stato, l'ultimo fotogramma ridotto (`osserva`), un dettaglio a piena risoluzione (`zoom`) e le azioni (`agisci`: clic, doppio, destro, trascina, scrivi, tasto, rotella, ognuna con l'esito di quello che e' cambiato sullo schermo; si ferma se lo schermo attorno al punto e' cambiato o se una persona muove il mouse del PC, fino a `riprendi`); ogni immagine, comando e azione resta nella cartella `--registro` (del testo scritto solo la lunghezza). Il PC non cambia.
 - `remotek-cli schermo`: quando una persona muove il mouse del PC l'agente va in pausa e lo dice nella chat della sessione (la casella "Scrivi un messaggio" della finestra di Remotek sul PC); riparte da solo dopo 10 s in cui il mouse non si muove, subito se la persona scrive `continua` (o `play`, `▶`); con `stop` (o `fermo`, `■`) la persona tiene fermo l'agente, anche quando non e' in pausa, finche' non scrive di ripartire. Il pilota vede nello stato se e' fermo, fra quanto riparte e chi l'ha fatto ripartire. Del messaggio della persona il registro tiene solo cosa si e' riconosciuto, mai il testo. Il PC non cambia.

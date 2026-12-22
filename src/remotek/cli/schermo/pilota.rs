@@ -34,6 +34,9 @@ pub(in crate::remotek::cli) const MASSIMO_RIGA: usize = 64 * 1024;
 /// Uscita quando la sessione era su ed e' caduta (il cliente o il PC l'ha
 /// chiusa, la rete): il CLI non si ricollega.
 pub(in crate::remotek::cli) const USCITA_CADUTA: i32 = 3;
+/// Uscita quando il PC chiude la sessione alla fine della durata del
+/// lasciapassare di schermo (`remotek::schermo::MOTIVO_DURATA`).
+pub(in crate::remotek::cli) const USCITA_DURATA: i32 = 4;
 /// Il file JSON lines del registro, nella cartella `--registro`.
 const RIGHE_DEL_REGISTRO: &str = "registro.jsonl";
 /// Le mosse intermedie di un trascinamento, e la pausa fra l'una e l'altra.
@@ -543,6 +546,8 @@ impl Pilota {
                     "fermo": v.fermo,
                     "ripresa_fra_ms": v.ripresa_fra(ora).map(|d| d.as_millis() as u64),
                     "ripreso_da": v.ripreso_da,
+                    "fase": v.fase(),
+                    "secondi_rimasti": v.secondi_rimasti(ora),
                 }))
             }
             Richiesta::Osserva => {
@@ -929,8 +934,10 @@ fn ai_segnali(fine: Fine, socket: PathBuf) {
 }
 
 /// Gli eventi della sessione fino alla fine: 0 se chiude il pilota (o un
-/// segnale), `USCITA_CADUTA` se la sessione cade dopo il collegamento, un
-/// errore (uscita 1) se non si collega entro `attesa`.
+/// segnale), `USCITA_DURATA` se il PC chiude alla fine della durata,
+/// `USCITA_CADUTA` se la sessione cade altrimenti dopo il collegamento, un
+/// errore (uscita 1) se non si collega entro `attesa`. Al collegamento la
+/// fase: senza la dichiarazione del PC (fase A) lo scrive su stderr.
 pub(in crate::remotek::cli) fn attendi(
     occhi: &Occhi,
     eventi: &Receiver<Evento>,
@@ -964,10 +971,20 @@ pub(in crate::remotek::cli) fn attendi(
                 rifiuta_non_cifrata();
                 return Err("connessione non cifrata da un capo all'altro: rifiutata".to_owned());
             }
-            Evento::Connesso(_) if scadenza.is_some() => {
-                occhi.vista().collegato = true;
+            Evento::Connesso(fase_b) if scadenza.is_some() => {
+                occhi.vista().collegata(fase_b, Instant::now());
                 scadenza = None;
                 eprintln!("remotek-cli: collegato");
+                if !fase_b {
+                    eprintln!("remotek-cli: il PC non dichiara lo schermo dell'agente: ignora il lasciapassare e il cliente ha accettato come per un tecnico (fase A); aggiornare {} sul PC", super::super::marchio());
+                }
+            }
+            Evento::Errore(e)
+                if scadenza.is_none() && e.ends_with(crate::remotek::schermo::MOTIVO_DURATA) =>
+            {
+                occhi.vista().collegato = false;
+                eprintln!("remotek-cli: {}", crate::remotek::schermo::MOTIVO_DURATA);
+                return Ok(USCITA_DURATA);
             }
             Evento::Errore(e) if scadenza.is_none() => {
                 occhi.vista().collegato = false;
@@ -982,7 +999,9 @@ pub(in crate::remotek::cli) fn attendi(
 }
 
 /// `schermo <ID>`: prima l'elenco, il registro e il socket (uscita 2), poi
-/// l'accesso dell'account (`verifica`, uscita 1), poi la sessione.
+/// l'accesso dell'account (`verifica`, uscita 1), poi il lasciapassare di
+/// schermo (`lasciapassare`, uscita 1 col messaggio dell'API), poi la sessione.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::remotek::cli) fn schermo(
     id: &str,
     socket: &Path,
@@ -991,6 +1010,7 @@ pub(in crate::remotek::cli) fn schermo(
     relay: bool,
     attesa: u64,
     verifica: impl FnOnce() -> Result<(), String>,
+    lasciapassare: impl FnOnce() -> Result<String, String>,
 ) -> i32 {
     let uso = |e: String| {
         eprintln!("remotek-cli: {e}");
@@ -1018,6 +1038,13 @@ pub(in crate::remotek::cli) fn schermo(
     let segnale: Fine = Arc::default();
     ai_segnali(segnale.clone(), socket.to_owned());
     let occhi = Arc::new(Occhi::default());
+    let chiedi = || {
+        let l = lasciapassare()?;
+        let durata = super::durata_del_lasciapassare(&l)
+            .ok_or("l'API non ha dato un lasciapassare di schermo")?;
+        occhi.vista().durata = Some(Duration::from_secs(durata.into()));
+        Ok(l)
+    };
     let esito = verifica().and_then(|()| {
         con_sessione(
             id,
@@ -1025,7 +1052,7 @@ pub(in crate::remotek::cli) fn schermo(
             false,
             relay,
             Some(occhi.clone()),
-            None::<fn() -> Result<String, String>>,
+            Some(chiedi),
             |session, eventi, fine| {
                 let pilota = Pilota {
                     occhi: occhi.clone(),
@@ -1349,6 +1376,54 @@ mod tests {
         assert!(attendi(&occhi, &rx, Duration::from_millis(10), || {})
             .unwrap_err()
             .contains("entro"));
+    }
+
+    #[test]
+    fn fase_col_pc_vecchio_e_nuovo_e_uscita_alla_durata() {
+        let (mut p, _, c, _) = pilota("fase");
+        let manda = |p: &Pilota, eventi: Vec<Evento>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            for e in eventi {
+                tx.send(e).unwrap();
+            }
+            drop(tx);
+            attendi(&p.occhi, &rx, Duration::from_secs(5), || {})
+        };
+        let stato = chiedi(&mut p, r#"{"cmd":"stato"}"#);
+        assert_eq!(
+            (&stato["fase"], &stato["secondi_rimasti"]),
+            (&json!(null), &json!(null))
+        );
+        p.occhi.vista().durata = Some(Duration::from_secs(600));
+        // Il PC del -14 non dichiara lo schermo: fase A, senza secondi.
+        assert_eq!(manda(&p, vec![Evento::Connesso(false)]), Ok(USCITA_CADUTA));
+        let stato = chiedi(&mut p, r#"{"cmd":"stato"}"#);
+        assert_eq!(
+            (&stato["fase"], &stato["secondi_rimasti"]),
+            (&json!("A"), &json!(null))
+        );
+        // Il PC nuovo: fase B, i secondi dal collegamento; alla fine della
+        // durata il PC chiude e il CLI esce col suo codice.
+        let durata = format!(
+            "Connection Error: {}",
+            crate::remotek::schermo::MOTIVO_DURATA
+        );
+        assert_eq!(
+            manda(
+                &p,
+                vec![Evento::Connesso(true), Evento::Errore(durata.clone())]
+            ),
+            Ok(USCITA_DURATA)
+        );
+        let stato = chiedi(&mut p, r#"{"cmd":"stato"}"#);
+        assert_eq!(stato["fase"], json!("B"));
+        assert!(
+            (599..=600).contains(&stato["secondi_rimasti"].as_u64().unwrap()),
+            "{stato}"
+        );
+        // Prima del collegamento lo stesso testo e' un errore qualunque.
+        assert_eq!(manda(&p, vec![Evento::Errore(durata.clone())]), Err(durata));
+        fs::remove_dir_all(c).ok();
     }
 
     /// Un fotogramma 1920x1080 sul secondo monitor (x 1920), consegnato.

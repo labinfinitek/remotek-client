@@ -84,6 +84,8 @@ pub(super) struct Gestore {
     errore_connessione: Arc<Mutex<Option<Evento>>>,
     /// Con `schermo` (ADR-0039): i fotogrammi e i monitor per il pilota.
     schermo: Option<Arc<super::schermo::Occhi>>,
+    /// La `PeerInfo` del PC dichiara lo schermo dell'agente (fase B).
+    pc_schermo: Arc<AtomicBool>,
 }
 
 impl Gestore {
@@ -281,6 +283,8 @@ impl InvokeUiSession for Gestore {
         let script =
             crate::remotek::dichiarazione::dichiara_lo_script_nella_scelta(&pi.platform_additions);
         self.pc_script_nella_scelta.store(script, Ordering::SeqCst);
+        let schermo = crate::remotek::dichiarazione::dichiara_lo_schermo(&pi.platform_additions);
+        self.pc_schermo.store(schermo, Ordering::SeqCst);
         if let Some(occhi) = &self.schermo {
             occhi.monitor(&pi.displays);
         }
@@ -300,7 +304,8 @@ impl InvokeUiSession for Gestore {
                 self.invia(Evento::Connesso(dichiara));
             }
         } else if conn_type == ConnType::DEFAULT_CONN && self.schermo.is_some() {
-            self.invia(Evento::Connesso(true));
+            // Con schermo: fase B solo se il PC la dichiara.
+            self.invia(Evento::Connesso(self.pc_schermo.load(Ordering::SeqCst)));
         }
     }
     fn update_privacy_mode(&self) {}

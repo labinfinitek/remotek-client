@@ -1,7 +1,10 @@
-//! `schermo <ID>` (ADR-0039, fase A): gli "occhi e mani" del pilota, l'agente
-//! che lavora sullo schermo di un PC come una persona. Una sessione di
-//! controllo normale (`DEFAULT_CONN`), accettata dal cliente come per un
-//! tecnico; il pilota parla col CLI da un socket Unix (`pilota`).
+//! `schermo <ID>` (ADR-0039): gli "occhi e mani" del pilota, l'agente che
+//! lavora sullo schermo di un PC come una persona. Una sessione di controllo
+//! (`DEFAULT_CONN`) col lasciapassare di schermo nel login (fase B): il PC sa
+//! che e' l'agente, lo dice al cliente e chiude alla fine della durata
+//! (src/remotek/schermo.rs). Un PC che non lo dichiara ignora il
+//! lasciapassare e la sessione e' quella della fase A, accettata dal cliente
+//! come per un tecnico. Il pilota parla col CLI da un socket Unix (`pilota`).
 //!
 //! Qui la parte che non dipende dal sistema: i fotogrammi che arrivano dal
 //! thread del video, la riduzione per il pilota e il ritaglio.
@@ -406,6 +409,20 @@ fn opzioni_spente(c: &mut hbb_common::config::PeerConfig) {
     c.lock_after_session_end.v = false;
 }
 
+/// La durata firmata del lasciapassare di schermo, in secondi. Si legge solo
+/// il payload; la firma la verifica il PC.
+pub(super) fn durata_del_lasciapassare(lasciapassare: &str) -> Option<u32> {
+    use hbb_common::base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let p: Value = lasciapassare
+        .split_once('.')
+        .and_then(|(p, _)| URL_SAFE_NO_PAD.decode(p).ok())
+        .and_then(|p| serde_json::from_slice(&p).ok())?;
+    (p["v"] == 2 && p["capacita"] == "schermo")
+        .then(|| p["durata"].as_u64())
+        .flatten()
+        .and_then(|d| u32::try_from(d).ok())
+}
+
 /// Un rettangolo in pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rettangolo {
@@ -504,9 +521,34 @@ pub(super) struct Vista {
     /// Il primo `CursorPosition` (lo snapshot) e' arrivato.
     cursore_visto: bool,
     ultimo_input: Option<Instant>,
+    /// La durata firmata del lasciapassare di schermo.
+    pub(super) durata: Option<Duration>,
+    /// Dopo il collegamento: il PC dichiara lo schermo dell'agente (fase B)
+    /// o no (fase A).
+    pub(super) fase_b: Option<bool>,
+    /// In fase B, quando il PC chiude la sessione (dal collegamento).
+    scadenza: Option<Instant>,
 }
 
 impl Vista {
+    /// Il collegamento a `ora`: la fase e, in fase B, la scadenza.
+    pub(super) fn collegata(&mut self, fase_b: bool, ora: Instant) {
+        self.collegato = true;
+        self.fase_b = Some(fase_b);
+        self.scadenza = self.durata.filter(|_| fase_b).map(|d| ora + d);
+    }
+
+    /// "A" o "B", `None` prima del collegamento.
+    pub(super) fn fase(&self) -> Option<&'static str> {
+        self.fase_b.map(|b| if b { "B" } else { "A" })
+    }
+
+    /// I secondi che restano in fase B.
+    pub(super) fn secondi_rimasti(&self, ora: Instant) -> Option<u64> {
+        self.scadenza
+            .map(|s| s.saturating_duration_since(ora).as_secs())
+    }
+
     fn annuncia(&mut self, m: Messaggio, mut riga: Value) {
         riga["messaggio"] = m.nome().into();
         self.uscita.push(m);
@@ -705,6 +747,43 @@ pub(super) mod tests {
         }
         (img.w, img.h) = (w, h);
         img
+    }
+
+    #[test]
+    fn la_durata_e_la_fase() {
+        use hbb_common::base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let l = |payload: &str| format!("{}.firma", URL_SAFE_NO_PAD.encode(payload));
+        assert_eq!(
+            durata_del_lasciapassare(&l(
+                r#"{"v":2,"capacita":"schermo","porte":[],"durata":600}"#
+            )),
+            Some(600)
+        );
+        for altro in [
+            r#"{"v":2,"capacita":"tunnel","porte":[22],"durata":600}"#,
+            r#"{"v":1,"capacita":"schermo","durata":600}"#,
+            r#"{"v":2,"capacita":"schermo","porte":[]}"#,
+            r#"{"v":2,"capacita":"schermo","durata":-1}"#,
+        ] {
+            assert_eq!(durata_del_lasciapassare(&l(altro)), None, "{altro}");
+        }
+        assert_eq!(durata_del_lasciapassare("non un lasciapassare"), None);
+        // Fase B: la scadenza dal collegamento; fase A: niente secondi.
+        let ora = Instant::now();
+        let mut v = Vista::default();
+        assert_eq!((v.fase(), v.secondi_rimasti(ora)), (None, None));
+        v.durata = Some(Duration::from_secs(600));
+        v.collegata(true, ora);
+        assert!(v.collegato);
+        assert_eq!(v.fase(), Some("B"));
+        assert_eq!(v.secondi_rimasti(ora + Duration::from_secs(100)), Some(500));
+        assert_eq!(v.secondi_rimasti(ora + Duration::from_secs(700)), Some(0));
+        let mut v = Vista {
+            durata: Some(Duration::from_secs(600)),
+            ..Default::default()
+        };
+        v.collegata(false, ora);
+        assert_eq!((v.fase(), v.secondi_rimasti(ora)), (Some("A"), None));
     }
 
     #[test]

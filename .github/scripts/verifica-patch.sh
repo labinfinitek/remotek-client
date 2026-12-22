@@ -2131,8 +2131,9 @@ else:
     corpo = corpi[0]
     if not re.search(r"let is_terminal = lc\.read\(\)\.unwrap\(\)\.conn_type\.eq\(&ConnType::TERMINAL\);", corpo):
         guai.append("%s: handle_hash non distingue piu' il terminale (is_terminal)" % F)
-    # ADR-0036: lo stesso per il tunnel di remotek-cli (tunnel::login_del_tunnel).
-    if not re.search(r"let lasciapassare_nel_login = is_terminal \|\| crate::remotek::tunnel::login_del_tunnel\(&lc\.read\(\)\.unwrap\(\)\);\s*let \(os_username, os_password\) = if lasciapassare_nel_login \{\s*\(\s*\"\"\.to_owned\(\),\s*lc\.read\(\)\.unwrap\(\)\.remotek_lasciapassare\.clone\(\)\s*\)\s*\} else", corpo):
+    # ADR-0036 e ADR-0039: lo stesso per il tunnel e lo schermo di remotek-cli
+    # (tunnel::login_del_tunnel, schermo::login_dello_schermo).
+    if not re.search(r"let lasciapassare_nel_login = is_terminal\s*\|\| crate::remotek::tunnel::login_del_tunnel\(&lc\.read\(\)\.unwrap\(\)\)\s*\|\| crate::remotek::schermo::login_dello_schermo\(&lc\.read\(\)\.unwrap\(\)\);\s*let \(os_username, os_password\) = if lasciapassare_nel_login \{\s*\(\s*\"\"\.to_owned\(\),\s*lc\.read\(\)\.unwrap\(\)\.remotek_lasciapassare\.clone\(\)\s*\)\s*\} else", corpo):
         guai.append("%s: handle_hash, per il terminale, non manda piu' os_login.username vuoto e il solo lasciapassare" % F)
 print("\n".join(guai))
 PY
@@ -2238,7 +2239,7 @@ controllo = re.search(r"async fn check_login_scope\(&mut self, lr: &LoginRequest
 if not controllo or not re.search(r"Some\(initial\) if initial != requested => \{.*?self\.send_login_error\([^)]*\)\.await;\s*false\s*\}", controllo.group(1), re.S) or not re.search(r"None => \{\s*self\.login_scope = Some\(requested\);\s*true\s*\}", controllo.group(1)):
     guai.append("%s: check_login_scope non rifiuta piu' un ambito diverso dal primo, o non lo fissa al primo login" % C)
 ramo = re.search(r"if let Some\(message::Union::LoginRequest\(mut lr\)\) = msg\.union \{(.*?)self\.handle_login_request_without_validation\(&lr\)\.await;", c, re.S)
-if not ramo or not re.fullmatch(r"\s*let lasciapassare = crate::remotek::lasciapassare::togli\(&mut lr\);\s*let primo_login = self\.login_scope\.is_none\(\);\s*if !self\.check_login_scope\(&lr\)\.await \{\s*return false;\s*\}\s*let lasciapassare = crate::remotek::lasciapassare::solo_al_primo_login\(\s*lasciapassare,\s*primo_login,\s*&lr\.my_id,?\s*\);\s*", ramo.group(1)):
+if not ramo or not re.fullmatch(r"\s*let lasciapassare = crate::remotek::lasciapassare::togli\(&mut lr\);\s*let primo_login = self\.login_scope\.is_none\(\);\s*let con_lasciapassare = lasciapassare\.is_some\(\);\s*if primo_login \{\s*self\.lasciapassare_al_primo_login = con_lasciapassare;\s*\}\s*if !self\.check_login_scope\(&lr\)\.await \{\s*return false;\s*\}\s*let lasciapassare = crate::remotek::lasciapassare::solo_al_primo_login\(\s*lasciapassare,\s*primo_login,\s*&lr\.my_id,?\s*\);\s*", ramo.group(1)):
     guai.append("%s: nel ramo LoginRequest, prima di handle_login_request_without_validation, non ci sono piu' solo togli, check_login_scope e solo_al_primo_login" % C)
 assegna = re.findall(r"self\.login_scope =", c)
 if len(assegna) != 1 or not controllo or "self.login_scope =" not in controllo.group(1):
@@ -2538,7 +2539,9 @@ def codice(f):
 guai = []
 C = "src/server/connection.rs"
 c = codice(C)
-if re.search(r"lasciapassare\s*\.\s*is_some\s*\(", c):
+# ADR-0039: l'unica eccezione e' la stringa tolta dal login, per il login
+# ripetuto (sez. 40), che non decide il modo.
+if re.search(r"lasciapassare\s*\.\s*is_some\s*\(", c.replace("let con_lasciapassare = lasciapassare.is_some();", "", 1)):
     guai.append("%s: una decisione col lasciapassare usa di nuovo is_some(): il modo utente darebbe l'amministratore" % C)
 AMM = r"crate::remotek::lasciapassare::amministratore\((?:self|conn)\.lasciapassare\.as_ref\(\)\)"
 for nome, attese in (("scelta_terminale::scelta", 1), ("scelta_terminale::come_amministratore", 3), ("scelta_terminale::rifiuto", 1)):
@@ -2553,8 +2556,8 @@ if not re.search(r"lasciapassare::audit\(\s*&mut audit,\s*self\.lasciapassare\.a
     guai.append("%s: l'audit non manda piu' il nonce di ogni lasciapassare valido" % C)
 L = "src/remotek/lasciapassare.rs"
 l = codice(L)
-# ADR-0036: il tunnel non da' mai l'amministratore.
-if not re.search(r"pub fn amministratore\(valido: Option<&Valido>\) -> bool \{\s*valido\.is_some_and\(\|v\| v\.modo == Modo::Amministratore && !tunnel\(Some\(v\)\)\)\s*\}", l):
+# ADR-0036 e ADR-0039: tunnel e schermo non danno mai l'amministratore.
+if not re.search(r"pub fn amministratore\(valido: Option<&Valido>\) -> bool \{\s*valido\.is_some_and\(\|v\| \{\s*v\.modo == Modo::Amministratore && matches!\(v\.capacita, Capacita::Terminale \| Capacita::Exec\)\s*\}\)\s*\}", l):
     guai.append("%s: amministratore non guarda piu' solo il modo amministratore" % L)
 N = "src/remotek/non_presidiato.rs"
 # ADR-0036: il tunnel esce prima, solo col nome `tunnel` e tutte le sue porte
@@ -2834,7 +2837,7 @@ if len(re.findall(r"TcpStream::connect\(", t)) != 1 or "TcpStream::connect(indir
 if not re.search(r"pub fn forma_del_tunnel\(host: &str, porta: i32\) -> bool \{\s*host\.is_empty\(\) && porta == 0\s*\}", t):
     guai.append("%s: forma_del_tunnel non e' piu' host vuoto e porta 0" % T)
 L = "src/remotek/lasciapassare.rs"
-if not re.search(r"Some\(login_request::Union::PortForward\(pf\)\)\s*if super::tunnel::forma_del_tunnel\(&pf\.host, pf\.port\) => \{\}", codice(L)):
+if not re.search(r"Some\(login_request::Union::PortForward\(pf\)\)\s*if super::tunnel::forma_del_tunnel\(&pf\.host, pf\.port\) =>\s*\{\s*false\s*\}", codice(L)):
     guai.append("%s: togli prende la password anche dal port forward dei tecnici (host e porta veri)" % L)
 if "set_raw" in t:
     guai.append("%s: il tunnel chiama set_raw: perderebbe cifratura e confini dei messaggi" % T)
@@ -3004,6 +3007,54 @@ else
   while IFS= read -r r; do
     [ -n "$r" ] && errore "$r"
   done <<<"$esito_pannello"
+fi
+
+# --- 40. Lo schermo dell'agente: solo col lasciapassare di schermo ---------
+# ADR-0039, fase B. Il lasciapassare di schermo si toglie dal login di
+# controllo solo se ha la forma di un lasciapassare (la "Password del SO" di un
+# tecnico resta); nel controllo normale un lasciapassare che non e' di schermo
+# valido rifiuta il login, mai upstream; la durata si conta
+# dall'autorizzazione e la chiude il timer; la riga finale esce da on_close;
+# il terminale scarta il lasciapassare di schermo.
+esito_schermo=$(python3 - <<'PY'
+import re
+def codice(f):
+    return "\n".join(r.split("//", 1)[0] for r in open(f, encoding="utf-8"))
+guai = []
+L = "src/remotek/lasciapassare.rs"
+l = codice(L).split("#[cfg(test)]")[0]
+if not re.search(r"None => true,\s*_ => return None,\s*\};\s*let os = lr\.os_login\.as_mut\(\)\?;\s*if !os\.username\.is_empty\(\) \|\| os\.password\.is_empty\(\) \{\s*return None;\s*\}\s*if controllo && !forma_del_lasciapassare\(&os\.password\) \{\s*return None;\s*\}", l):
+    guai.append("%s: togli prende dal login di controllo anche una password senza la forma di un lasciapassare" % L)
+if not re.search(r"if tunnel\(valido\.as_ref\(\)\) \|\| schermo\(valido\.as_ref\(\)\) \{", l):
+    guai.append("%s: per_il_terminale non scarta piu' il lasciapassare di schermo" % L)
+C = "src/server/connection.rs"
+c = codice(C)
+if not re.search(r"match crate::remotek::schermo::login_controllo\(lasciapassare, \|l\| \{\s*crate::remotek::lasciapassare::verifica_login\(l, &self\.lr\.my_id\)\s*\}\) \{\s*crate::remotek::schermo::LoginControllo::Schermo\(v\) => self\.lasciapassare = Some\(v\),\s*crate::remotek::schermo::LoginControllo::Rifiuto => \{\s*self\.send_login_error\(crate::remotek::schermo::RIFIUTO_LOGIN\)\.await;\s*sleep\(1\.\)\.await;\s*return false;\s*\}\s*crate::remotek::schermo::LoginControllo::Normale => \{\}\s*\}\s*if !self\.check_privacy_mode_on\(\)\.await \{", c):
+    guai.append("%s: il login di controllo non passa da schermo::login_controllo (schermo, rifiuto, upstream)" % C)
+if not re.search(r"let con_lasciapassare = lasciapassare\.is_some\(\);\s*if primo_login \{\s*self\.lasciapassare_al_primo_login = con_lasciapassare;\s*\}", c) or not re.search(r"_ => \{\s*if crate::remotek::schermo::rifiuta_login_ripetuto\(primo_login, self\.lasciapassare_al_primo_login, con_lasciapassare\) \{\s*log::warn!\([^;]*\);\s*self\.send_login_error\(crate::remotek::schermo::RIFIUTO_LOGIN\)\.await;\s*sleep\(1\.\)\.await;\s*return false;\s*\}\s*match crate::remotek::schermo::login_controllo", c):
+    guai.append("%s: un login di controllo ripetuto con un lasciapassare non si rifiuta (schermo::rifiuta_login_ripetuto)" % C)
+if not re.search(r"self\.authorized = true;\s*self\.schermo = crate::remotek::schermo::del_lasciapassare\(self\.lasciapassare\.as_ref\(\)\);", c):
+    guai.append("%s: la durata dello schermo non si conta dall'autorizzazione" % C)
+if not re.search(r"if conn\.schermo\.as_ref\(\)\.is_some_and\(\|s\| s\.scaduto\(std::time::Instant::now\(\)\)\) \{\s*conn\.send_close_reason_no_retry\(crate::remotek::schermo::MOTIVO_DURATA\)\.await;\s*conn\.on_close\(crate::remotek::schermo::MOTIVO_DURATA, false\)\.await;\s*break;", c):
+    guai.append("%s: lo schermo dell'agente non si chiude alla fine della durata" % C)
+if not re.search(r"crate::remotek::schermo::registra_fine\(self\.schermo\.as_ref\(\), &self\.lr\.my_id, reason\);", c):
+    guai.append("%s: on_close non scrive la riga finale dello schermo dell'agente" % C)
+if len(re.findall(r"crate::remotek::schermo::conta\(self\.peer_keyboard_enabled\(\), &mut self\.schermo\);", c)) != 3:
+    guai.append("%s: gli eventi di mouse e tastiera dello schermo non si contano nei tre rami" % C)
+S = "src/remotek/scelta_terminale.rs"
+s = codice(S).split("#[cfg(test)]")[0]
+m = re.search(r"pub fn testo_schermo\(.*?\n\}\n", s, re.S)
+if not m or re.search(r"remotek", m.group(0), re.I):
+    guai.append("%s: testo_schermo manca o scrive il marchio a mano (REGOLE 10.3)" % S)
+print("\n".join(guai))
+PY
+) || esito_schermo="${esito_schermo:-}"$'\n'"controllo dello schermo dell'agente non eseguito: python3 terminato con errore"
+if [ -z "$esito_schermo" ]; then
+  ok "schermo dell'agente solo col lasciapassare di schermo, tolto dal login di controllo solo con la sua forma, rifiuto senza ripiego anche nei login ripetuti, durata dall'autorizzazione e riga finale (ADR-0039, fase B)"
+else
+  while IFS= read -r r; do
+    [ -n "$r" ] && errore "$r"
+  done <<<"$esito_schermo"
 fi
 
 printf '\nverifica-patch: %s errori, %s avvisi\n' "$errori" "$avvisi"

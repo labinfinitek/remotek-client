@@ -16,6 +16,8 @@
 //! tunnel su un PC che non dichiara [`CHIAVE_TUNNEL`] (ADR-0036,
 //! src/remotek/cli/tunnel.rs), ne' verso un indirizzo diverso da `127.0.0.1`
 //! su un PC che non dichiara [`CHIAVE_TUNNEL_DESTINAZIONI`] (ADR-0037).
+//! `remotek-cli schermo` prosegue come in fase A su un PC che non dichiara
+//! [`CHIAVE_SCHERMO`] (ADR-0039).
 
 use serde_json::{Map, Value};
 
@@ -34,6 +36,10 @@ pub const CHIAVE_TUNNEL: &str = "remotek_tunnel";
 /// Il PC apre il tunnel anche verso le destinazioni del `custom.txt` firmato
 /// (src/remotek/destinazioni.rs, ADR-0037).
 pub const CHIAVE_TUNNEL_DESTINAZIONI: &str = "remotek_tunnel_destinazioni";
+
+/// Il PC sa dello schermo dell'agente (ADR-0039, fase B,
+/// src/remotek/schermo.rs).
+pub const CHIAVE_SCHERMO: &str = "remotek_schermo";
 
 /// Le chiavi che servono per aprire il terminale.
 const CHIAVI_DEL_TERMINALE: [&str; 2] = [CHIAVE_TRASCRIZIONE, CHIAVE_VISTA_CM];
@@ -62,6 +68,13 @@ pub fn dichiara_le_destinazioni(platform_additions: &str) -> bool {
 pub fn dichiara_il_tunnel(platform_additions: &str) -> bool {
     serde_json::from_str::<Map<String, Value>>(platform_additions)
         .is_ok_and(|m| m.get(CHIAVE_TUNNEL) == Some(&Value::Bool(true)))
+}
+
+/// Vera solo se `platform_additions` e' una mappa JSON con [`CHIAVE_SCHERMO`]
+/// al booleano `true`.
+pub fn dichiara_lo_schermo(platform_additions: &str) -> bool {
+    serde_json::from_str::<Map<String, Value>>(platform_additions)
+        .is_ok_and(|m| m.get(CHIAVE_SCHERMO) == Some(&Value::Bool(true)))
 }
 
 /// Vera solo se `platform_additions` e' una mappa JSON con tutte e due le
@@ -176,6 +189,22 @@ mod tests {
             "",
         ] {
             assert!(!dichiara_lo_script_nella_scelta(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn lo_schermo_solo_con_la_sua_chiave_a_true() {
+        assert!(dichiara_lo_schermo(r#"{"remotek_schermo":true}"#));
+        // Il PC del -14: il tunnel e le destinazioni, non lo schermo.
+        let vecchio = r#"{"remotek_tunnel":true,"remotek_tunnel_destinazioni":true}"#;
+        assert!(!dichiara_lo_schermo(vecchio));
+        for no in [
+            r#"{"remotek_schermo":false}"#,
+            r#"{"remotek_schermo":"true"}"#,
+            r#"["remotek_schermo"]"#,
+            "",
+        ] {
+            assert!(!dichiara_lo_schermo(no), "{no}");
         }
     }
 }

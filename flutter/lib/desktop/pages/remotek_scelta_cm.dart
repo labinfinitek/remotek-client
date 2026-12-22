@@ -44,12 +44,13 @@ class RemotekScelta {
   }
 }
 
-// Il testo della richiesta del tunnel dell'agente (ADR-0036), gia' nella
-// lingua del CM e dai nomi del lasciapassare verificato: sta sopra "Accetta"
-// e "Annulla". null senza tunnel.
+// Il testo della richiesta del tunnel dell'agente (ADR-0036), o dello
+// schermo dell'agente (ADR-0039, fase B), gia' nella lingua del CM e dai nomi
+// del lasciapassare verificato: sta sopra "Accetta" e "Annulla", e come per
+// il tunnel la scheda dice che e' l'agente e il CM resta aperto. null senza.
 String? remotekTunnel(dynamic remotek) {
   if (remotek is! Map<String, dynamic>) return null;
-  final testo = remotek['tunnel'];
+  final testo = remotek['tunnel'] ?? remotek['schermo'];
   return testo is String ? testo : null;
 }
 

@@ -3077,5 +3077,53 @@ else
   done <<<"$esito_schermo"
 fi
 
+# --- 41. L'elenco degli elementi: solo allo schermo dell'agente ------------
+# ADR-0039, fase B. Il PC risponde a remotek.elementi solo passando da
+# elementi::pc::ammessa con lo schermo della connessione (lasciapassare di
+# schermo valido), e la risposta arriva dal thread delle letture per il canale
+# dei servizi, non dal ciclo; il valore non sta nella cache di UI Automation
+# (password: non si chiede); prima di leggere, il blocco di
+# src/remotek/blocco.rs (illeggibile = bloccato) e la decisione di
+# elementi::bloccato; il PC dichiara remotek_elementi solo su Windows.
+esito_elementi=$(python3 - <<'PY'
+import re
+def codice(f):
+    return "\n".join(r.split("//", 1)[0] for r in open(f, encoding="utf-8"))
+guai = []
+C = "src/server/connection.rs"
+c = codice(C)
+if len(re.findall(r"Some\(misc::Union::PluginRequest\(p\)\) if p\.id == crate::remotek::elementi::ID => \{\s*if let \(Some\(n\), Some\(tx\)\) = \(crate::remotek::elementi::pc::ammessa\(&p\.content, self\.schermo\.as_mut\(\), &self\.lr\.my_id\), self\.inner\.tx\.clone\(\)\) \{\s*crate::remotek::elementi::pc::leggi\(n, move \|m\| \{", c)) != 1:
+    guai.append("%s: remotek.elementi non passa da elementi::pc::ammessa con lo schermo, o non risponde per il canale dei servizi" % C)
+P = "src/remotek/elementi/pc.rs"
+pc = codice(P).split("#[cfg(test)]")[0]
+if not re.search(r"let Some\(s\) = schermo\.filter\(\|s\| !s\.scaduto\(Instant::now\(\)\)\) else \{", pc):
+    guai.append("%s: ammessa non vuole lo schermo dell'agente non scaduto" % P)
+U = "src/remotek/elementi/uia.rs"
+u = codice(U).split("#[cfg(test)]")[0]
+cache = re.search(r"const IN_CACHE: \[UIA_PROPERTY_ID; \d+\] = \[(.*?)\];", u, re.S)
+if not cache or "UIA_ValueValuePropertyId" in cache.group(1) or "UIA_IsPasswordPropertyId" not in cache.group(1):
+    guai.append("%s: il valore e' nella cache di UI Automation, o IsPassword no" % U)
+leggi = re.search(r"fn leggi\(&mut self, n: u64, scadenza: Instant\) -> Risposta \{(.*?)\n    \}\n", u, re.S)
+corpo = leggi.group(1) if leggi else ""
+i_blocco = corpo.find("super::super::blocco::bloccato(&super::super::blocco::leggi())")
+i_decide = corpo.find("if bloccato(Some(nome), pc_bloccato, file.as_deref()) {")
+i_legge = corpo.find("ElementFromHandleBuildCache")
+if min(i_blocco, i_decide, i_legge) < 0 or not (i_blocco < i_decide < i_legge):
+    guai.append("%s: la lettura non passa prima da blocco::leggi e elementi::bloccato" % U)
+D = "src/remotek/dichiarazione.rs"
+d = codice(D).split("#[cfg(test)]")[0]
+if not re.search(r"if cfg!\(windows\) \{\s*m\.insert\(CHIAVE_ELEMENTI\.to_owned\(\), Value::Bool\(true\)\);\s*\}", d):
+    guai.append("%s: remotek_elementi non e' dichiarato solo su Windows" % D)
+print("\n".join(guai))
+PY
+) || esito_elementi="${esito_elementi:-}"$'\n'"controllo dell'elenco degli elementi non eseguito: python3 terminato con errore"
+if [ -z "$esito_elementi" ]; then
+  ok "elenco degli elementi solo allo schermo dell'agente, fuori dal ciclo, senza valore in cache, bloccato nel dubbio, dichiarato solo su Windows (ADR-0039, fase B)"
+else
+  while IFS= read -r r; do
+    [ -n "$r" ] && errore "$r"
+  done <<<"$esito_elementi"
+fi
+
 printf '\nverifica-patch: %s errori, %s avvisi\n' "$errori" "$avvisi"
 [ "$errori" -eq 0 ]

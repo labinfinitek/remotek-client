@@ -3956,6 +3956,17 @@ impl Connection {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }
+                    // Remotek (ADR-0039, fase B): l'elenco degli elementi solo allo schermo dell'agente;
+                    // la risposta arriva dopo, dal thread delle letture, per il canale dei servizi.
+                    Some(misc::Union::PluginRequest(p)) if p.id == crate::remotek::elementi::ID => {
+                        if let (Some(n), Some(tx)) = (crate::remotek::elementi::pc::ammessa(&p.content, self.schermo.as_mut(), &self.lr.my_id), self.inner.tx.clone()) {
+                            crate::remotek::elementi::pc::leggi(n, move |m| {
+                                if tx.send((Instant::now(), Arc::new(m))).is_err() {
+                                    log::debug!("elenco degli elementi {}: connessione gia' chiusa", n);
+                                }
+                            });
+                        }
+                    }
                     // Remotek (ADR-0039, fase B): le richieste nostre, smistate per id; il resto come oggi.
                     Some(misc::Union::PluginRequest(p)) if crate::remotek::richieste::nostra(&p.id) => {
                         if let Some(m) = crate::remotek::richieste::dal_controllante(&p.id, &p.content, &self.lr.my_id) {

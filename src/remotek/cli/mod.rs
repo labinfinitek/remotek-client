@@ -134,7 +134,8 @@ const USO: &str = "uso:
                                                     valore di un campo password), tagliato (al
                                                     massimo 600 elementi, 30 livelli, 256 KiB);
                                                     salvato in un file JSON del registro; errori
-                                                    non_disponibile (in questa versione sempre),
+                                                    non_disponibile (il PC non e' Windows o non
+                                                    dichiara remotek_elementi: va aggiornato),
                                                     tempo_scaduto, risposta_non_valida, occupato,
                                                     schermo_bloccato, nessuna_finestra e gli altri
                                                     del PC

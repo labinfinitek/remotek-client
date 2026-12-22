@@ -3,7 +3,7 @@
 //! risposta, sempre con `"ok"`.
 
 use super::super::terminale::{con_sessione, Evento};
-use super::elenco::{Elenchi, Elenco, SenzaElenchi, Spazio, ATTESA_ELENCO};
+use super::elenco::{Elenchi, Elenco, Spazio, ATTESA_ELENCO};
 use super::{
     al_vero, misure_ridotte, rettangolo_al_vero, scala, zona_cambiata, Attesa, Fotogramma, Occhi,
     OGNI_MINIATURA,
@@ -452,6 +452,31 @@ impl Chat for Session<super::super::terminale::Gestore> {
     }
 }
 
+/// L'elenco degli elementi chiesto al PC dalla sessione vera; le risposte
+/// arrivano dal `Gestore` nella posta degli `Occhi`. Si chiede solo se la
+/// `PeerInfo` del PC lo dichiara (`remotek_elementi`).
+struct ElenchiVeri {
+    session: Session<super::super::terminale::Gestore>,
+    occhi: Arc<Occhi>,
+}
+
+impl Elenchi for ElenchiVeri {
+    fn chiedi(&self, n: u64) -> bool {
+        if !self.occhi.posta.dichiarato() {
+            return false;
+        }
+        let m = crate::remotek::richieste::messaggio(elementi::ID, elementi::richiesta(n));
+        self.session.send(Data::Message(m));
+        true
+    }
+    fn risposta(&self, entro: Duration) -> Option<Vec<u8>> {
+        self.occhi.posta.prendi(entro)
+    }
+    fn svuota(&self) {
+        self.occhi.posta.svuota();
+    }
+}
+
 /// Il tempo delle attese: vero, finto nei test.
 pub(in crate::remotek::cli) trait Orologio: Send {
     fn ora(&self) -> Duration;
@@ -779,6 +804,7 @@ impl Pilota {
         }
         self.richieste_elenco += 1;
         let n = self.richieste_elenco;
+        self.elenchi.svuota();
         if !self.elenchi.chiedi(n) {
             return Err(errore(
                 "non_disponibile",
@@ -1312,7 +1338,10 @@ pub(in crate::remotek::cli) fn schermo(
                     fine: fine.clone(),
                     mani: Box::new(session.clone()),
                     orologio: Box::new(OrologioVero(Instant::now())),
-                    elenchi: Box::new(SenzaElenchi),
+                    elenchi: Box::new(ElenchiVeri {
+                        session: session.clone(),
+                        occhi: occhi.clone(),
+                    }),
                     elenco: None,
                     richieste_elenco: 0,
                     in_piu: None,
@@ -1336,6 +1365,7 @@ pub(in crate::remotek::cli) fn schermo(
 
 #[cfg(test)]
 mod tests {
+    use super::super::elenco::SenzaElenchi;
     use super::super::tests::immagine;
     use super::super::{Messaggio, CHAT_FERMO, CHAT_PAUSA, CHAT_RIPARTITO, CONTO_PAUSA};
     use super::*;
@@ -2012,10 +2042,14 @@ mod tests {
         fs::remove_dir_all(&c).unwrap();
     }
 
-    /// Il PC finto dell'elenco: se lo dichiara, le richieste viste e le
-    /// risposte da dare, in ordine.
+    /// Il PC finto dell'elenco: se lo dichiara, le richieste viste, le
+    /// risposte da dare in ordine e quelle gia' arrivate prima della
+    /// richiesta (che `svuota` butta).
     #[derive(Clone, Default)]
-    struct ElenchiFinti(Arc<Mutex<(bool, Vec<u64>, std::collections::VecDeque<Vec<u8>>)>>);
+    struct ElenchiFinti(
+        Arc<Mutex<(bool, Vec<u64>, std::collections::VecDeque<Vec<u8>>)>>,
+        Arc<Mutex<Vec<Vec<u8>>>>,
+    );
 
     impl Elenchi for ElenchiFinti {
         fn chiedi(&self, n: u64) -> bool {
@@ -2024,7 +2058,14 @@ mod tests {
             s.0
         }
         fn risposta(&self, _: Duration) -> Option<Vec<u8>> {
+            let mut prima = self.1.lock().unwrap();
+            if !prima.is_empty() {
+                return Some(prima.remove(0));
+            }
             self.0.lock().unwrap().2.pop_front()
+        }
+        fn svuota(&self) {
+            self.1.lock().unwrap().clear();
         }
     }
 
@@ -2268,7 +2309,19 @@ mod tests {
             let r = chiedi(&mut p, r#"{"cmd":"elementi"}"#);
             assert_eq!(r["errore"]["codice"], codice, "{r}");
         }
+        // Una risposta malformata arrivata in ritardo, prima della richiesta
+        // nuova, si butta: la nuova riceve la sua.
+        let n = p.richieste_elenco + 1;
+        let pc = ElenchiFinti::con(&mut p, vec![elenco_del_pc(n)]);
+        pc.1.lock().unwrap().push(b"tardiva e malformata".to_vec());
+        assert_eq!(chiedi(&mut p, r#"{"cmd":"elementi"}"#)["ok"], true);
+        assert!(pc.1.lock().unwrap().is_empty());
         // Dopo un elementi fallito non c'e' elenco.
+        ElenchiFinti::con(&mut p, vec![]);
+        assert_eq!(
+            chiedi(&mut p, r#"{"cmd":"elementi"}"#)["errore"]["codice"],
+            "tempo_scaduto"
+        );
         let r = agisci_su(&mut p, 1, r#"{"tipo":"clic","elemento":1}"#);
         assert_eq!(r["errore"]["codice"], "nessun_elenco");
         fs::remove_dir_all(&c).unwrap();

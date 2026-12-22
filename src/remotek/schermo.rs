@@ -14,7 +14,8 @@
 //! riconosce. Alla chiusura il servizio scrive una riga INFO con agente,
 //! tecnico, inizio, fine, motivo e gli eventi di mouse e tastiera ricevuti e
 //! scartati (ogni movimento, ogni pressione e rilascio, non le azioni del
-//! pilota): mai i tasti ne' il testo.
+//! pilota), e gli elenchi degli elementi chiesti (src/remotek/elementi.rs):
+//! mai i tasti ne' il testo.
 //!
 //! Un login di controllo ripetuto prima del clic si rifiuta se il primo o il
 //! nuovo porta un lasciapassare ([`rifiuta_login_ripetuto`]): il cliente
@@ -117,6 +118,8 @@ pub struct SchermoPc {
     /// Eventi di mouse e tastiera ricevuti, e quanti il PC non ha eseguito.
     pub eventi: u64,
     pub scartati: u64,
+    /// Gli elenchi degli elementi chiesti (src/remotek/elementi/pc.rs).
+    pub elementi: u64,
     /// L'ultima lettura del blocco dell'input (vero: bloccato) e quando.
     letto: Option<(Instant, bool)>,
     /// L'ultima lettura e' fallita: la riga di warn solo al primo errore.
@@ -164,6 +167,7 @@ pub fn del_lasciapassare(valido: Option<&Valido>) -> Option<SchermoPc> {
         inizio_ora: chrono::Local::now(),
         eventi: 0,
         scartati: 0,
+        elementi: 0,
         letto: None,
         in_errore: false,
         detto: false,
@@ -241,7 +245,7 @@ impl SchermoPc {
         motivo: &str,
     ) -> String {
         format!(
-            "schermo dell'agente chiuso: agente {}, tecnico {}, controllante {}, inizio {}, fine {}, motivo: {}, eventi di mouse e tastiera {}, scartati {}",
+            "schermo dell'agente chiuso: agente {}, tecnico {}, controllante {}, inizio {}, fine {}, motivo: {}, eventi di mouse e tastiera {}, scartati {}, elenchi degli elementi {}",
             self.agente,
             self.tecnico,
             controllante,
@@ -249,7 +253,8 @@ impl SchermoPc {
             fine.format("%Y-%m-%d %H:%M:%S"),
             motivo,
             self.eventi,
-            self.scartati
+            self.scartati,
+            self.elementi
         )
     }
 }
@@ -428,13 +433,14 @@ mod tests {
         s.evento(ora, false, || Ok(false));
         s.evento(ora, true, || Ok(false));
         assert_eq!((s.eventi, s.scartati), (3, 1));
+        s.elementi = 2;
         let fine = s.inizio_ora + chrono::Duration::seconds(75);
         let riga = s.riga_finale("123", fine, MOTIVO_DURATA);
         assert!(riga.starts_with(
             "schermo dell'agente chiuso: agente agente-mario, tecnico mario, controllante 123, inizio "
         ));
         assert!(riga.ends_with(&format!(
-            ", fine {}, motivo: {}, eventi di mouse e tastiera 3, scartati 1",
+            ", fine {}, motivo: {}, eventi di mouse e tastiera 3, scartati 1, elenchi degli elementi 2",
             fine.format("%Y-%m-%d %H:%M:%S"),
             MOTIVO_DURATA
         )));

@@ -12,7 +12,7 @@ use super::{
     Tipo,
 };
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use windows::core::{Interface, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -70,11 +70,22 @@ const IN_CACHE: [UIA_PROPERTY_ID; 14] = [
     UIA_IsGridItemPatternAvailablePropertyId,
 ];
 
-/// Il `Lettore` con UI Automation.
-pub fn lettore() -> Lettore {
-    Lettore::nuovo(Arc::new(|| {
-        Box::new(LetturaUia::nuova()) as Box<dyn Lettura>
-    }))
+/// Il `Lettore` con UI Automation, uno per il processo: un solo thread
+/// delle letture per tutte le connessioni.
+pub fn lettore() -> &'static Lettore {
+    static LETTORE: OnceLock<Lettore> = OnceLock::new();
+    LETTORE.get_or_init(|| {
+        Lettore::nuovo(Arc::new(|| {
+            Box::new(LetturaUia::nuova()) as Box<dyn Lettura>
+        }))
+    })
+}
+
+/// L'elenco `n` fuori dal ciclo della connessione: chi aspetta (al massimo
+/// `TEMPO_RICHIESTA`) e' un thread del pool bloccante di Tokio, la lettura
+/// resta nel thread delle letture; `invia` riceve la risposta.
+pub fn rispondi(n: u64, invia: impl FnOnce(Risposta) + Send + 'static) {
+    hbb_common::tokio::task::spawn_blocking(move || invia(lettore().chiedi(n)));
 }
 
 struct Uia {
@@ -177,14 +188,17 @@ impl Lettura for LetturaUia {
                 }
             };
         let desktop = input.and_then(nome_desktop);
-        let sessione_bloccata = crate::platform::is_locked();
+        // La lettura di src/remotek/blocco.rs (sessione, utente, blocco WTS,
+        // desktop, LogonUI): ogni cosa illeggibile vale bloccato, mentre
+        // `crate::platform::is_locked` con la lettura fallita dice "sbloccato".
+        let pc_bloccato = super::super::blocco::bloccato(&super::super::blocco::leggi());
         let (Some(input), Some(nome)) = (input, desktop.as_deref()) else {
             if let Some(d) = input {
                 chiudi(d);
             }
             return Risposta::errore(n, "schermo_bloccato");
         };
-        if desktop_bloccato(Some(nome), sessione_bloccata) {
+        if desktop_bloccato(Some(nome), pc_bloccato) {
             chiudi(input);
             return Risposta::errore(n, "schermo_bloccato");
         }
@@ -197,7 +211,7 @@ impl Lettura for LetturaUia {
             return Risposta::errore(n, "nessuna_finestra");
         }
         let (processo, file) = processo(hwnd, self.eseguibile.as_deref());
-        if bloccato(Some(nome), sessione_bloccata, file.as_deref()) {
+        if bloccato(Some(nome), pc_bloccato, file.as_deref()) {
             return Risposta::errore(n, "schermo_bloccato");
         }
         let Some(uia) = &self.uia else {

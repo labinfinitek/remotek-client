@@ -287,6 +287,8 @@ impl InvokeUiSession for Gestore {
         self.pc_schermo.store(schermo, Ordering::SeqCst);
         if let Some(occhi) = &self.schermo {
             occhi.monitor(&pi.displays);
+            let elementi = crate::remotek::dichiarazione::dichiara_gli_elementi(&pi.platform_additions);
+            occhi.posta.dichiara(elementi);
         }
     }
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
@@ -323,6 +325,14 @@ impl InvokeUiSession for Gestore {
     fn job_done(&self, _: i32, _: i32) {}
     fn clear_all_jobs(&self) {}
     fn remotek_richiesta(&self, id: &str, contenuto: &[u8]) {
+        // Con schermo: l'elenco degli elementi va al pilota (fase B).
+        if id == crate::remotek::elementi::ID {
+            match &self.schermo {
+                Some(occhi) => occhi.posta.arrivata(contenuto.to_vec()),
+                None => eprintln!("remotek-cli: elenco degli elementi non chiesto: scartato"),
+            }
+            return;
+        }
         // Con schermo: il PC dice se scarta mouse e tastiera (fase B).
         match crate::remotek::richieste::dal_pc(id, contenuto) {
             crate::remotek::richieste::DalPc::Input(bloccato) => {
@@ -1386,6 +1396,23 @@ mod tests {
         assert!(!occhi.vista().input_bloccato);
         // Senza schermo (terminale, tunnel) non succede niente.
         Gestore::default().remotek_richiesta(&id, &contenuto);
+    }
+
+    #[test]
+    fn l_elenco_degli_elementi_va_alla_posta_del_pilota() {
+        let occhi = Arc::new(super::super::schermo::Occhi::default());
+        let g = Gestore {
+            schermo: Some(occhi.clone()),
+            ..Default::default()
+        };
+        let id = crate::remotek::elementi::ID;
+        g.remotek_richiesta(id, br#"{"v":1,"n":1,"errore":"occupato"}"#);
+        let preso = occhi.posta.prendi(std::time::Duration::ZERO);
+        assert_eq!(preso.as_deref(), Some(&br#"{"v":1,"n":1,"errore":"occupato"}"#[..]));
+        // Non tocca lo stato dell'input.
+        assert!(!occhi.vista().input_bloccato);
+        // Senza schermo si scarta.
+        Gestore::default().remotek_richiesta(id, b"{}");
     }
 
     #[test]

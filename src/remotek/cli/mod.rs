@@ -115,6 +115,9 @@ const USO: &str = "uso:
                                                     32x32 px fra N e l'ultimo fotogramma
                                                     (zona_cambiata: si ferma li'); dopo ogni azione
                                                     un esito: quiete, nessun_cambiamento, tetto;
+                                                    con \"aspetta\":false accanto ad azioni
+                                                    risponde subito dopo l'ultima azione, esito
+                                                    non_atteso (per schermi sempre in movimento);
                                                     clic, doppio, destro e rotella accettano
                                                     \"elemento\":N (dell'ultimo elenco, col suo
                                                     fotogramma) al posto di x e y, mai insieme:

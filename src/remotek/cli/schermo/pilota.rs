@@ -5,8 +5,8 @@
 use super::super::terminale::{con_sessione, Evento};
 use super::elenco::{Elenchi, Elenco, Spazio, ATTESA_ELENCO};
 use super::{
-    al_vero, misure_ridotte, rettangolo_al_vero, scala, zona_cambiata, Attesa, Fotogramma, Occhi,
-    OGNI_MINIATURA,
+    al_vero, misure_ridotte, rettangolo_al_vero, scala, zona_cambiata, Attesa, Esito, Fotogramma,
+    Occhi, OGNI_MINIATURA,
 };
 use crate::client::{Data, Interface, KEY_MAP};
 use crate::common::input::{
@@ -288,10 +288,17 @@ pub(in crate::remotek::cli) enum Richiesta {
     Agisci {
         fotogramma: u64,
         azioni: Vec<Azione>,
+        /// `false`: niente attesa dopo l'ultima azione (esito `non_atteso`).
+        #[serde(default = "si")]
+        aspetta: bool,
     },
     Elementi,
     Riprendi,
     Chiudi,
+}
+
+fn si() -> bool {
+    true
 }
 
 impl Richiesta {
@@ -685,8 +692,12 @@ impl Pilota {
                     "altezza": r.h,
                 }))
             }
-            Richiesta::Agisci { fotogramma, azioni } => {
-                let esito = self.agisci(fotogramma, &azioni);
+            Richiesta::Agisci {
+                fotogramma,
+                azioni,
+                aspetta,
+            } => {
+                let esito = self.agisci(fotogramma, &azioni, aspetta);
                 if schermo_cambiato(&esito) {
                     if let Some(e) = &mut self.elenco {
                         e.vecchio = true;
@@ -976,7 +987,14 @@ impl Pilota {
 
     /// Le azioni in ordine; si ferma prima di un'azione col mouse se la zona
     /// e' cambiata dal fotogramma `numero` o se una persona ha preso il mouse.
-    fn agisci(&mut self, numero: u64, azioni: &[Azione]) -> Result<Value, Errore> {
+    /// Senza `aspetta` risponde subito dopo l'ultima azione: su uno schermo che
+    /// si muove sempre il pilota torna a guardare senza perdere fino a `TETTO`.
+    fn agisci(
+        &mut self,
+        numero: u64,
+        azioni: &[Azione],
+        aspetta: bool,
+    ) -> Result<Value, Errore> {
         if self.occhi.vista().input_bloccato {
             return Err(errore("input_bloccato", TESTO_BLOCCATO));
         }
@@ -1027,11 +1045,15 @@ impl Pilota {
             }
             let mut attesa = Attesa::nuova(self.orologio.ora(), self.occhi.miniatura());
             self.fai(azione, &pronta.pc);
-            let esito = loop {
-                self.orologio.dormi(OGNI_MINIATURA);
-                if let Some(e) = attesa.passo(self.orologio.ora(), self.occhi.miniatura()) {
-                    break e;
+            let esito = if aspetta || i + 1 < azioni.len() {
+                loop {
+                    self.orologio.dormi(OGNI_MINIATURA);
+                    if let Some(e) = attesa.passo(self.orologio.ora(), self.occhi.miniatura()) {
+                        break e;
+                    }
                 }
+            } else {
+                Esito::NonAtteso
             };
             let mut riga = json!({
                 "azione": azione.nome(),
@@ -1793,6 +1815,42 @@ mod tests {
             ),
             (&json!("agisci"), &json!(1), &json!("ok"))
         );
+        fs::remove_dir_all(&c).unwrap();
+    }
+
+    #[test]
+    fn agisci_senza_attesa_risponde_subito_dopo_l_ultima_azione() {
+        let (mut p, c, mani) = con_fotogramma("senza-attesa");
+        // Una sola azione: nessun tempo passa. Con `true` o senza, si aspetta.
+        for (aspetta, esito, ms) in [
+            (r#","aspetta":false"#, "non_atteso", 0),
+            (r#","aspetta":true"#, "nessun_cambiamento", 1000),
+            ("", "nessun_cambiamento", 1000),
+        ] {
+            let prima = p.orologio.ora();
+            let r = chiedi(
+                &mut p,
+                &format!(
+                    r#"{{"cmd":"agisci","fotogramma":1,"azioni":[{{"tipo":"clic","x":1,"y":1}}]{aspetta}}}"#
+                ),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(r["esiti"][0]["esito"], esito);
+            assert_eq!(p.orologio.ora() - prima, Duration::from_millis(ms));
+        }
+        assert_eq!(mani.0.lock().unwrap().len(), 9);
+        // Fra un'azione e l'altra si aspetta sempre: conta solo l'ultima.
+        let r = chiedi(
+            &mut p,
+            r#"{"cmd":"agisci","fotogramma":1,"aspetta":false,"azioni":[
+            {"tipo":"clic","x":1,"y":1},{"tipo":"clic","x":1,"y":1}]}"#,
+        );
+        let esiti = [&r["esiti"][0]["esito"], &r["esiti"][1]["esito"]];
+        assert_eq!(esiti, ["nessun_cambiamento", "non_atteso"]);
+        // Non si sa se lo schermo e' cambiato: l'elenco non vale piu'.
+        assert!(schermo_cambiato(&Ok(r)));
+        let righe = fs::read_to_string(c.join(RIGHE_DEL_REGISTRO)).unwrap();
+        assert_eq!(righe.matches("non_atteso").count(), 2, "{righe}");
         fs::remove_dir_all(&c).unwrap();
     }
 

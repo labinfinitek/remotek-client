@@ -273,6 +273,8 @@ pub(super) enum Esito {
     NessunCambiamento,
     /// Ancora in movimento dopo `TETTO`.
     Tetto,
+    /// Il pilota ha chiesto di non aspettare.
+    NonAtteso,
 }
 
 impl Esito {
@@ -281,6 +283,7 @@ impl Esito {
             Esito::Quiete => "quiete",
             Esito::NessunCambiamento => "nessun_cambiamento",
             Esito::Tetto => "tetto",
+            Esito::NonAtteso => "non_atteso",
         }
     }
 }

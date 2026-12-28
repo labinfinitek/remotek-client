@@ -2637,13 +2637,8 @@ connect(BuildContext context, String id,
     }
   } else {
     if (isFileTransfer) {
-      if (isAndroid) {
-        if (!await AndroidPermissionManager.check(kManageExternalStorage)) {
-          if (!await AndroidPermissionManager.request(kManageExternalStorage)) {
-            return;
-          }
-        }
-      }
+      // Remotek: l'app Android non chiede l'accesso a tutti i file.
+      if (isAndroid) return;
       if (isWeb) {
         Navigator.push(
           context,

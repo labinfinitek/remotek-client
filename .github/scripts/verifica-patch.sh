@@ -3130,5 +3130,29 @@ else
   done <<<"$esito_elementi"
 fi
 
+# --- 43. Android: il telefono comanda, non si fa comandare --------------------
+# conn-type=outgoing toglie la condivisione dall'interfaccia, il manifest toglie
+# servizi e permessi: valgono insieme. L'APK finito lo controlla
+# .github/scripts/controllo-apk.sh, dopo la fusione col manifest dei plugin.
+AND=flutter/android/app/src/main
+contiene flutter/android/app/build.gradle 'applicationId "it\.infinitek\.remotek"' 'Android: identificativo'
+contiene "$AND/res/values/strings.xml" '<string name="app_name">Remotek</string>' 'Android: nome'
+contiene "$AND/AndroidManifest.xml" 'android:scheme="remotek"' 'Android: schema URL remotek://'
+contiene "$AND/AndroidManifest.xml" 'android:allowBackup="false"' 'Android: niente copia nel cloud di Google (token)'
+non_contiene "$AND/AndroidManifest.xml" 'BIND_ACCESSIBILITY|mediaProjection|SYSTEM_ALERT|BOOT_COMPLETED|<service|<receiver' \
+  'Android: nessun servizio con cui il telefono si farebbe comandare'
+if grep 'EXTERNAL_STORAGE' "$AND/AndroidManifest.xml" | grep -qv 'tools:node="remove"'; then
+  errore "Android: permesso sui file del telefono dichiarato  [$AND/AndroidManifest.xml]"
+else
+  ok 'Android: nessun permesso sui file del telefono'
+fi
+if grep -A5 'target_os = "android"' src/common.rs | grep -q '"conn-type".to_owned(), "outgoing"'; then
+  ok 'Android: conn-type=outgoing'
+else
+  errore 'Android: conn-type=outgoing  [src/common.rs]'
+fi
+contiene "$AND/kotlin/com/carriez/flutter_hbb/MainActivity.kt" '^        sblocco\.onStart\(\)' \
+  'Android: sblocco con impronta o PIN'
+
 printf '\nverifica-patch: %s errori, %s avvisi\n' "$errori" "$avvisi"
 [ "$errori" -eq 0 ]

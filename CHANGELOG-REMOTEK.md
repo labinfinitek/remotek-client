@@ -11,6 +11,9 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+### Aggiunto
+- Build del client per Android (arm64): dal telefono si comanda un PC, il telefono non si fa comandare. L'app si apre con l'impronta o il PIN del telefono e non chiede accesso ai file, accessibilita' ne' cattura dello schermo; per questo mancano trasferimento file e registrazione. Non ancora distribuito: manca il collaudo su un telefono vero.
+
 ### Corretto
 - Un PC Windows che si spegne non firma piu' le richieste all'API con una chiave che non e' la sua. Il client rilegge la chiave dal file di configurazione alla prima firma, 3 secondi dopo l'avvio; se in quel momento il file non si legge piu' (Remotek riavviato mentre Windows si spegne) ne generava una nuova: l'API rifiutava la richiesta e la sorveglianza segnalava un PC reinstallato (visto il 27 e 28/12/2026). Ora usa la chiave che lo stesso processo ha letto all'avvio (hbb_common `4d16482`).
 

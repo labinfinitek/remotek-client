@@ -1,0 +1,295 @@
+# Remotek: build manuale del client Android (ADR-0009, REGOLE sez. 7).
+#
+# File NOSTRO: upstream non lo ha. I passi "[upstream]" sono quelli del job
+# build-rustdesk-android di flutter-build.yml (tag upstream 1.4.9), per le sole
+# architetture arm64 (i telefoni) e x86_64 (l'emulatore della prova di avvio).
+# A ogni merge da upstream riportare qui le differenze.
+# - Nessuna release pubblica: l'APK esce solo come artefatto della run.
+# - L'APK dell'artefatto porta la firma di debug del runner, diversa a ogni
+#   build: NON si installa cosi'. La chiave di Remotek sta nella cassaforte
+#   Infinitek e non entra in GitHub: si firma fuori, con apksigner.
+# - Il numero di versione viene dalla data del commit: cresce sempre e lo stesso
+#   commit da' lo stesso numero.
+name: Remotek build Android
+
+run-name: "Remotek build Android: ${{ inputs.motivo }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      motivo:
+        description: "Scopo del build (REGOLE 7: ogni build ha uno scopo scritto)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: remotek-build-android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # [upstream] flutter-build.yml:21-47
+  RUST_VERSION: "1.75"
+  CARGO_NDK_VERSION: "3.1.2"
+  FLUTTER_VERSION: "3.24.5"
+  NDK_VERSION: "r28c"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+
+jobs:
+  generate-bridge:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bridge.yml
+
+  android:
+    name: Remotek ${{ matrix.job.abi }}
+    needs: [generate-bridge]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write # attestazione di provenienza
+      attestations: write # attestazione di provenienza
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - { target: aarch64-linux-android, abi: arm64-v8a, ndk: arm64, triple: aarch64-linux-android, flutter: android-arm64 }
+          - { target: x86_64-linux-android, abi: x86_64, ndk: x64, triple: x86_64-linux-android, flutter: android-x64 }
+    env:
+      TARGET: ${{ matrix.job.target }}
+      ABI: ${{ matrix.job.abi }}
+      NDK_SCRIPT: ${{ matrix.job.ndk }}
+      TRIPLE: ${{ matrix.job.triple }}
+      PIATTAFORMA: ${{ matrix.job.flutter }}
+    steps:
+      # [upstream]
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      # [upstream]
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      # [upstream]
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+               clang \
+               cmake \
+               curl \
+               gcc-multilib \
+               git \
+               g++ \
+               g++-multilib \
+               libayatana-appindicator3-dev \
+               libasound2-dev \
+               libc6-dev \
+               libclang-dev \
+               libunwind-dev \
+               libgstreamer1.0-dev \
+               libgstreamer-plugins-base1.0-dev \
+               libgtk-3-dev \
+               libpam0g-dev \
+               libpulse-dev \
+               libva-dev \
+               libxcb-randr0-dev \
+               libxcb-shape0-dev \
+               libxcb-xfixes0-dev \
+               libxdo-dev \
+               libxfixes-dev \
+               llvm-dev \
+               nasm \
+               ninja-build \
+               openjdk-17-jdk-headless \
+               pkg-config \
+               tree \
+               wget
+
+      - name: Checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # [upstream]
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      # [upstream]
+      - name: Patch flutter
+        run: |
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+
+      # [upstream]
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      # [upstream]
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11.6
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      # [upstream]
+      - name: Install vcpkg dependencies
+        run: |
+          if ! ./flutter/build_android_deps.sh "$ABI"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r f; do
+              echo "== $f"; tail -n 200 "$f"
+            done
+            exit 1
+          fi
+
+      # [upstream]
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      # [upstream]
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: "rustfmt"
+
+      # [upstream]
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: rustdesk-lib-cache-android # TODO: drop '-android' part after caches are invalidated
+          key: ${{ matrix.job.target }}
+
+      # [upstream]
+      - name: Build rustdesk lib
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+          "./flutter/ndk_${NDK_SCRIPT}.sh"
+          lib="flutter/android/app/src/main/jniLibs/$ABI"
+          mkdir -p "$lib"
+          cp "target/$TARGET/release/liblibrustdesk.so" "$lib/librustdesk.so"
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$lib/"
+
+      # [upstream] firma di debug: quella vera si mette fuori da qui
+      - name: Build APK
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          # Il tag per il link ai sorgenti, vuoto se il ref non e' un tag.
+          REMOTEK_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" flutter/android/gradle.properties
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" flutter/android/app/build.gradle
+          numero=$(( $(git log -1 --format=%ct) / 60 ))
+          cd flutter
+          flutter build apk --release --target-platform "$PIATTAFORMA" --split-per-abi \
+            --build-number "$numero" --dart-define="REMOTEK_TAG=$REMOTEK_TAG"
+          mkdir -p ../uscita
+          cp "build/app/outputs/flutter-apk/app-$ABI-release.apk" "../uscita/Remotek-$ABI-da-firmare.apk"
+
+      # Nostro: nome, identificativo e permessi come li vede Android, dopo la
+      # fusione col manifest dei plugin.
+      - name: Controllo dell'APK
+        run: bash .github/scripts/controllo-apk.sh "uscita/Remotek-$ABI-da-firmare.apk"
+
+      - name: SHA256 e riepilogo
+        env:
+          MOTIVO: ${{ inputs.motivo }}
+        run: |
+          cd uscita
+          sha256sum ./*.apk | sed 's# \./# #' | tee SHA256SUMS.txt
+          {
+            echo "### Remotek $ABI, da firmare"
+            echo ""
+            echo "- motivo: ${MOTIVO}"
+            echo "- ref: ${GITHUB_REF}"
+            echo "- commit: ${GITHUB_SHA}"
+            echo "- sha256: $(cut -d' ' -f1 SHA256SUMS.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attestazione di provenienza
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: uscita/*.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: remotek-android-${{ matrix.job.abi }}
+          path: uscita/
+          if-no-files-found: error
+          retention-days: 14
+
+  # L'emulatore resta in modalita' aereo: un runner non deve toccare la
+  # produzione.
+  prova:
+    name: Prova di avvio
+    needs: [android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: APK x86_64
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: remotek-android-x86_64
+          path: uscita
+
+      - name: Abilita KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Prova sull'emulatore
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          script: bash .github/scripts/prova-android.sh uscita/Remotek-x86_64-da-firmare.apk
+
+      - name: Carica la prova di avvio
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: prova-avvio-android
+          path: prova
+          retention-days: 7

@@ -585,7 +585,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     ));
   }
   // record
-  if (!(isDesktop || isWeb) &&
+  // Remotek: su Android manca il permesso per salvare i video.
+  if (!(isDesktop || isWeb || isAndroid) &&
       (ffi.recordingModel.start || (perms["recording"] != false))) {
     v.add(TTextMenu(
         child: Row(

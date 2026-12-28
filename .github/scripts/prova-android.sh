@@ -54,6 +54,7 @@ echo "ok      senza blocco schermo si chiude"
 adb shell locksettings set-pin 1234
 adb shell am start -n "$ATT"
 aspetta 'ConfirmLock|ConfirmDeviceCredential' "chiede lo sblocco"
+sleep 3 # il campo del PIN compare dopo la finestra
 adb shell input text 1234
 adb shell input keyevent 66
 aspetta "$APP" "si apre col PIN"
@@ -68,12 +69,14 @@ adb shell appops set "$APP" PROJECT_MEDIA allow
 tocca "Condividi schermo"
 adb exec-out screencap -p > prova/condividi.png
 tocca "Avvia servizio"
+adb shell input swipe 160 500 160 150 # il pulsante sta sotto il bordo
+sleep 2
 tocca "Accetto"
 tocca "OK"
 sleep 5
 adb exec-out screencap -p > prova/servizio.png
 adb shell dumpsys activity services "$APP" > prova/servizi.txt
-grep -qE 'isForeground=true.*types=0x0*20' prova/servizi.txt
+grep -qE 'isForeground=true.*types=(0x)?0*20 ' prova/servizi.txt
 echo "ok      condivisione accesa, servizio in primo piano"
 adb shell settings put secure enabled_accessibility_services "$APP/com.carriez.flutter_hbb.InputService"
 adb shell settings put secure accessibility_enabled 1

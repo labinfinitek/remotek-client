@@ -30,7 +30,7 @@
 //!   `TerminalError` con `uscita_terminale::NON_PARTITO` se non e' partito.
 //!
 //! Il processo (Windows: `powershell.exe` di System32, col percorso intero;
-//! altrove: `/bin/sh -s`)
+//! altrove: `/bin/sh -s`, su Android `/system/bin/sh -s`)
 //! e tutti i suoi figli si chiudono insieme: su Windows con un Job object con
 //! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, altrove col gruppo di processi.
 //! Chiusura del terminale, della connessione o dal connection manager,
@@ -126,6 +126,15 @@ fn comando() -> io::Result<Command> {
 #[cfg(not(windows))]
 fn comando() -> io::Result<Command> {
     use std::os::unix::process::CommandExt;
+    // Android 7-9 non ha `/bin`; la cartella di partenza di un'app e' `/`.
+    #[cfg(target_os = "android")]
+    let mut c = {
+        let casa = super::pty_android::casa();
+        let mut c = Command::new(super::pty_android::SHELL);
+        c.env("HOME", &casa).current_dir(casa);
+        c
+    };
+    #[cfg(not(target_os = "android"))]
     let mut c = Command::new("/bin/sh");
     c.arg("-s").process_group(0);
     Ok(c)

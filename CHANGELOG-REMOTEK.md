@@ -12,7 +12,7 @@ rilasciate non si riscrivono.
 ## [Non rilasciato]
 
 ### Aggiunto
-- Build del client per Android (arm64): dal telefono si comanda un PC e da un PC si comanda il telefono, dopo il tocco su Accetta. L'app si apre con l'impronta o il PIN del telefono e non chiede accesso ai file: mancano trasferimento file e registrazione. Punta ad Android 16 (API 36), il minimo di Google Play. Non ancora distribuito ai clienti: manca il collaudo su un telefono vero.
+- Build del client per Android (arm64): dal telefono si comanda un PC e da un PC si comanda il telefono, dopo il tocco su Accetta. Verso il telefono funzionano anche `remotek-cli terminal` ed `exec`, senza installare altro: la shell e' quella di Android e gira coi permessi dell'app Remotek, non da amministratore; il cliente vede lo script prima di accettare e l'output in diretta. L'app si apre con l'impronta o il PIN del telefono e non chiede accesso ai file: mancano trasferimento file e registrazione. Punta ad Android 16 (API 36), il minimo di Google Play. Non ancora distribuito ai clienti: manca il collaudo su un telefono vero.
 
 ### Corretto
 - Un PC Windows che si spegne non firma piu' le richieste all'API con una chiave che non e' la sua. Il client rilegge la chiave dal file di configurazione alla prima firma, 3 secondi dopo l'avvio; se in quel momento il file non si legge piu' (Remotek riavviato mentre Windows si spegne) ne generava una nuova: l'API rifiutava la richiesta e la sorveglianza segnalava un PC reinstallato (visto il 27 e 28/12/2026). Ora usa la chiave che lo stesso processo ha letto all'avvio (hbb_common `4d16482`).

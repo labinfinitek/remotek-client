@@ -2093,12 +2093,11 @@ pub fn load_custom_client() {
         .unwrap()
         .entry(keys::OPTION_LANGUAGE.to_owned())
         .or_insert_with(|| "it".to_owned());
-    // Remotek: verso il telefono passa solo lo schermo coi comandi, dopo il
-    // tocco su Accetta. File, terminale e tunnel restano chiusi.
+    // Remotek: verso il telefono passano lo schermo coi comandi e il
+    // terminale, dopo il tocco su Accetta. File e tunnel restano chiusi.
     #[cfg(target_os = "android")]
     for chiave in [
         keys::OPTION_ENABLE_FILE_TRANSFER,
-        keys::OPTION_ENABLE_TERMINAL,
         keys::OPTION_ENABLE_TUNNEL,
     ] {
         config::OVERWRITE_SETTINGS

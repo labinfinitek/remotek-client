@@ -121,13 +121,17 @@ class MainService : Service() {
                     val peerId = jsonObject["peer_id"] as String
                     val authorized = jsonObject["authorized"] as Boolean
                     val isFileTransfer = jsonObject["is_file_transfer"] as Boolean
+                    // Remotek: il terminale non cattura lo schermo.
+                    val isTerminal = jsonObject.optBoolean("is_terminal")
                     val type = if (isFileTransfer) {
                         translate("Transfer file")
+                    } else if (isTerminal) {
+                        translate("Terminal")
                     } else {
                         translate("Share screen")
                     }
                     if (authorized) {
-                        if (!isFileTransfer && !isStart) {
+                        if (!isFileTransfer && !isTerminal && !isStart) {
                             startCapture()
                         }
                         onClientAuthorizedNotification(id, type, username, peerId)

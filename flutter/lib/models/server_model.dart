@@ -613,7 +613,7 @@ class ServerModel with ChangeNotifier {
           : client.isViewCamera
               ? "View camera"
               : client.isTerminal
-                  ? "Terminal"
+                  ? (remotekEtichetta(client.remotek) ?? "Terminal")
                   : "Share screen",
       'Do you accept?',
       'android_new_connection_tip',
@@ -668,6 +668,8 @@ class ServerModel with ChangeNotifier {
               translate(content),
               style: Theme.of(globalKey.currentContext!).textTheme.bodyMedium,
             ),
+            // Remotek (ADR-0035): lo script si legge prima di accettare.
+            ...remotekScriptMobile(client.remotek),
           ],
         ),
         actions: [

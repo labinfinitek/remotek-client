@@ -167,6 +167,20 @@ Widget remotekConScript(dynamic remotek, Widget pulsanti) {
   );
 }
 
+// Lo script nella finestra e nella scheda del telefono, che scorrono: li'
+// `remotekConScript` non ha un'altezza da riempire. Nessun widget senza script.
+List<Widget> remotekScriptMobile(dynamic remotek) {
+  if (remotek is! Map<String, dynamic> || remotek['script'] is! String) {
+    return [];
+  }
+  return [
+    SizedBox(
+        width: double.maxFinite,
+        height: 200,
+        child: remotekConScript(remotek, const SizedBox.shrink())),
+  ];
+}
+
 // Lo script a larghezza fissa: 'monospace' su Windows non e' una famiglia e
 // Flutter ripiegava sul carattere di sistema (collaudo 28(g)). Consolas c'e'
 // sempre su Windows; Linux e macOS ripiegano sulle altre.

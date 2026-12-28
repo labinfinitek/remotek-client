@@ -2094,7 +2094,7 @@ if togli < 0 or login < 0 or togli > login:
 if len(re.findall(r"self\.reset_session_scope_for_login\(\);", c)) != 2 or not re.search(r"\{\s*return true;\s*\}\s*self\.reset_session_scope_for_login\(\);\s*self\.lasciapassare = None;", c):
     guai.append("%s: il lasciapassare non si azzera a ogni login (self.lasciapassare = None dopo reset_session_scope_for_login)" % C)
 scambio = re.search(r"Some\(message::Union::SwitchSidesResponse\(_s\)\) = msg\.union \{(.*?)if uuid == uuid_old \{(.*?)self\.from_switch = true;", c, re.S)
-if not scambio or not re.fullmatch(r"\s*if lr\.union\.is_some\(\) \{.*?return false;\s*\}\s*self\.reset_session_scope_for_login\(\);\s*self\.handle_login_request_without_validation\(&lr\)\.await;\s*self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(any\(target_os = \"android\", target_os = \"ios\"\)\)\)\]\s*self\.azzera_token_terminale\(\);\s*", scambio.group(2), re.S):
+if not scambio or not re.fullmatch(r"\s*if lr\.union\.is_some\(\) \{.*?return false;\s*\}\s*self\.reset_session_scope_for_login\(\);\s*self\.handle_login_request_without_validation\(&lr\)\.await;\s*self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(target_os = \"ios\"\)\)\]\s*self\.azzera_token_terminale\(\);\s*", scambio.group(2), re.S):
     guai.append("%s: lo scambio dei lati (SwitchSidesResponse), con l'uuid giusto, non rifiuta piu' un login non desktop o non azzera lasciapassare, scelta e token del terminale subito dopo il login" % C)
 elif "reset_session_scope_for_login" in scambio.group(1) or "handle_login_request_without_validation" in scambio.group(1):
     guai.append("%s: lo scambio dei lati applica il login o cambia l'ambito della sessione prima del controllo dell'uuid" % C)
@@ -2178,7 +2178,7 @@ scelte = re.findall(r"ipc::Data::RemotekSceltaAmministratore => \{\s*conn\.ammin
 non_presidiati = re.findall(r"if crate::remotek::non_presidiato::senza_clic\(\s*crate::remotek::non_presidiato::abilitato\(\),\s*crate::remotek::non_presidiato::senza_clic_per\(\s*self\.lasciapassare\.as_ref\(\),?\s*\),\s*crate::remotek::non_presidiato::connessione\(&self\.lr\),\s*crate::remotek::scelta_terminale::windows_installato\(\),?\s*\) \{\s*self\.amministratore_scelto = true;", c)
 if len(scelte) != 1 or len(non_presidiati) != 1 or len(assegnazioni) != len(falsi) + 2:
     guai.append("%s: amministratore_scelto diventa vero fuori da RemotekSceltaAmministratore (scelta_terminale::scelta con conn.authorized) e dal ramo non presidiato (assegnazioni: %s)" % (C, " | ".join(assegnazioni)))
-if not re.search(r"self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(any\(target_os = \"android\", target_os = \"ios\"\)\)\)\]\s*self\.azzera_token_terminale\(\);\s*match lr\.union", c) or not re.search(r"self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(any\(target_os = \"android\", target_os = \"ios\"\)\)\)\]\s*self\.azzera_token_terminale\(\);\s*self\.from_switch = true;", c):
+if not re.search(r"self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(target_os = \"ios\"\)\)\]\s*self\.azzera_token_terminale\(\);\s*match lr\.union", c) or not re.search(r"self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(target_os = \"ios\"\)\)\]\s*self\.azzera_token_terminale\(\);\s*self\.from_switch = true;", c):
     guai.append("%s: la scelta dell'amministratore non si azzera a ogni login e scambio dei lati" % C)
 S = "src/remotek/scelta_terminale.rs"
 t = codice(S)
@@ -2247,7 +2247,7 @@ if len(assegna) != 1 or not controllo or "self.login_scope =" not in controllo.g
 azzera = re.search(r"fn azzera_token_terminale\(&mut self\) \{(.*?)\n    \}\n", c, re.S)
 if not azzera or not re.fullmatch(r"\s*#\[cfg\(target_os = \"windows\"\)\]\s*if let Some\(TerminalUserToken::CurrentLogonUser\(token\)\) = self\.terminal_user_token\.take\(\) \{.*?CloseHandle\(HANDLE\(token\.as_raw\(\) as _\)\).*?\}\s*self\.terminal_user_token = None;\s*", azzera.group(1), re.S):
     guai.append("%s: azzera_token_terminale non toglie piu' il token (take, CloseHandle, None)" % C)
-if not re.search(r"\{\s*return true;\s*\}\s*self\.reset_session_scope_for_login\(\);\s*self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(any\(target_os = \"android\", target_os = \"ios\"\)\)\)\]\s*self\.azzera_token_terminale\(\);\s*match lr\.union", c):
+if not re.search(r"\{\s*return true;\s*\}\s*self\.reset_session_scope_for_login\(\);\s*self\.lasciapassare = None;\s*self\.amministratore_scelto = false;\s*#\[cfg\(not\(target_os = \"ios\"\)\)\]\s*self\.azzera_token_terminale\(\);\s*match lr\.union", c):
     guai.append("%s: un login non autorizzato non azzera piu' il token del terminale (azzera_token_terminale prima di match lr.union)" % C)
 if 'Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",' not in c:
     guai.append("%s: SwitchSidesRequest non ha piu' il suo nome nell'ambito della sessione (rustdesk/rustdesk@96e2a33)" % C)
@@ -3130,7 +3130,7 @@ else
   done <<<"$esito_elementi"
 fi
 
-# --- 43. Android: verso il telefono solo schermo e tocchi, dopo il clic -------
+# --- 43. Android: verso il telefono solo schermo e terminale, dopo il clic -----
 # File, terminale e tunnel chiusi nel binario; niente avvio al boot, finestra
 # sopra le altre e accesso ai file nel manifest. L'APK finito lo controlla
 # .github/scripts/controllo-apk.sh, dopo la fusione col manifest dei plugin.
@@ -3146,13 +3146,20 @@ if grep 'EXTERNAL_STORAGE' "$AND/AndroidManifest.xml" | grep -qv 'tools:node="re
 else
   ok 'Android: nessun permesso sui file del telefono'
 fi
-for chiave in FILE_TRANSFER TERMINAL TUNNEL; do
+for chiave in FILE_TRANSFER TUNNEL; do
   if grep -A12 'target_os = "android"' src/common.rs | grep -q "keys::OPTION_ENABLE_$chiave,"; then
     ok "Android: $chiave verso il telefono chiuso"
   else
     errore "Android: $chiave verso il telefono  [src/common.rs]"
   fi
 done
+contiene flutter/lib/mobile/pages/server_page.dart 'child: RemotekVistaTerminale\(connId: client\.id\)' \
+  'Android: il cliente vede il terminale in diretta'
+if [ "$(grep -c 'remotekScriptMobile(client\.remotek)' flutter/lib/mobile/pages/server_page.dart flutter/lib/models/server_model.dart | grep -c ':1$')" = 2 ]; then
+  ok 'Android: lo script di exec si legge prima di accettare'
+else
+  errore 'Android: lo script di exec prima di accettare  [server_page.dart, server_model.dart]'
+fi
 contiene "$AND/kotlin/com/carriez/flutter_hbb/MainService.kt" 'registerCallback\(proiezioneFermata' \
   'Android: la condivisione si chiude quando Android ferma la cattura'
 contiene "$AND/kotlin/com/carriez/flutter_hbb/MainActivity.kt" '^        sblocco\.onStart\(\)' \

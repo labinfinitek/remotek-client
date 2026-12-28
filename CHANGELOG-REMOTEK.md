@@ -12,6 +12,7 @@ rilasciate non si riscrivono.
 ## [Non rilasciato]
 
 ### Aggiunto
+- Build del client per macOS (Apple Silicon da macOS 12.3, Intel da 10.14) come `Remotek.app` in un DMG. Non ancora distribuito: mancano firma Developer ID, notarizzazione e collaudo su un Mac vero.
 - Build del client per Android (arm64): dal telefono si comanda un PC e da un PC si comanda il telefono, dopo il tocco su Accetta. Verso il telefono funzionano anche `remotek-cli terminal` ed `exec`, senza installare altro: la shell e' quella di Android e gira coi permessi dell'app Remotek, non da amministratore; il cliente vede lo script prima di accettare e l'output in diretta. L'app si apre con l'impronta o il PIN del telefono e non chiede accesso ai file: mancano trasferimento file e registrazione. Punta ad Android 16 (API 36), il minimo di Google Play. Non ancora distribuito ai clienti: manca il collaudo su un telefono vero.
 
 ### Corretto

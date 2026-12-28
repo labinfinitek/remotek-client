@@ -1,0 +1,283 @@
+# Remotek: build manuale del client macOS, arm64 e x86_64 (ADR-0009, REGOLE sez. 7).
+#
+# File NOSTRO: upstream non lo ha. I passi "[upstream]" sono quelli del job
+# build-for-macOS di flutter-build.yml (tag upstream 1.4.9) con tre differenze:
+# runner macos-15 per arm64 (macos-14 non esiste piu'), niente `brew install
+# llvm` (upstream l'ha tolto dopo la 1.4.9: basta il libclang di Xcode), hash di
+# NASM verificato. A ogni merge da upstream riportare qui le differenze.
+# - Nessuna release pubblica: il DMG esce solo come artefatto della run.
+# - Firma Developer ID e notarizzazione SOLO nel build di un tag remotek-* con la
+#   variabile di repo FIRMA_MACOS_ATTIVA=true: il job entra allora
+#   nell'environment "firma-macos", che porta i segreti. Altrimenti firma ad hoc:
+#   l'app parte solo dopo l'ok a mano in Impostazioni di Sistema.
+name: Remotek build macOS
+
+run-name: "Remotek build macOS: ${{ inputs.motivo }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      motivo:
+        description: "Scopo del build (REGOLE 7: ogni build ha uno scopo scritto)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: remotek-build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # [upstream] flutter-build.yml:21-47
+  MAC_RUST_VERSION: "1.81"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+  APP: flutter/build/macos/Build/Products/Release/Remotek.app
+
+jobs:
+  generate-bridge:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bridge.yml
+
+  macos:
+    name: Remotek ${{ matrix.job.target }}
+    needs: [generate-bridge]
+    runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      id-token: write # attestazione di provenienza
+      attestations: write # attestazione di provenienza
+    environment: ${{ (vars.FIRMA_MACOS_ATTIVA == 'true' && startsWith(github.ref, 'refs/tags/remotek-')) && 'firma-macos' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - { target: x86_64-apple-darwin, os: macos-15-intel, arch: x86_64, lipo: x86_64, extra-build-args: "" }
+          - { target: aarch64-apple-darwin, os: macos-15, arch: aarch64, lipo: arm64, extra-build-args: "--screencapturekit" }
+    steps:
+      # [upstream]
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # [upstream]
+      - name: Install NASM
+        run: |
+          curl -fsSLO https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip -q nasm-2.16.03-macosx.zip
+          sudo mkdir -p /usr/local/bin
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
+          command -v pkg-config || brew install pkgconf
+
+      # [upstream]
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      # [upstream] https://github.com/flutter/flutter/issues/133533
+      - name: Patch flutter
+        run: |
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' packages/flutter/lib/src/scheduler/binding.dart
+          grep -n '//_setFramesEnabledState(false);' packages/flutter/lib/src/scheduler/binding.dart
+
+      # [upstream]
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      # [upstream]
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: ${{ matrix.job.os }}
+
+      # [upstream]
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      # [upstream]
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11.6
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      # [upstream]
+      - name: Install vcpkg dependencies
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r f; do
+              echo "== $f"; tail -n 200 "$f"
+            done
+            exit 1
+          fi
+
+      # [upstream] le versioni minime di macOS su arm64 (ScreenCaptureKit: 12.3)
+      - name: Build
+        env:
+          # Il tag per il link ai sorgenti (build.py), vuoto se il ref non e' un tag.
+          REMOTEK_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          ARCH: ${{ matrix.job.arch }}
+          EXTRA: ${{ matrix.job.extra-build-args }}
+        run: |
+          if [ "$ARCH" = aarch64 ]; then
+            v=12.3
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${v}/" build.py
+            sed -i -e "s/platform :osx, '.*'/platform :osx, '${v}'/" flutter/macos/Podfile
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${v}\"/" Cargo.toml
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${v};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+          fi
+          # shellcheck disable=SC2086 # EXTRA vuota o un solo argomento, dalla matrice
+          python3 ./build.py --flutter --hwcodec --unix-file-copy-paste $EXTRA
+
+      # Nostro. build.py aggiunge `service` dopo la firma di Xcode: il sigillo del
+      # bundle va rifatto comunque, dall'interno verso l'esterno.
+      - name: Firma dell'app
+        id: firma
+        env:
+          FIRMA: ${{ vars.FIRMA_MACOS_ATTIVA == 'true' && startsWith(github.ref, 'refs/tags/remotek-') }}
+          P12: ${{ secrets.MACOS_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          IDENTITA: ${{ vars.MACOS_IDENTITA }}
+        run: |
+          set -euo pipefail
+          id="-"; opzioni=(--force)
+          if [ "$FIRMA" = true ]; then
+            : "${P12:?segreto MACOS_P12_BASE64 mancante}" "${IDENTITA:?variabile MACOS_IDENTITA mancante}"
+            kc="$RUNNER_TEMP/firma.keychain-db"; kp=$(uuidgen)
+            security create-keychain -p "$kp" "$kc"
+            security set-keychain-settings -lut 7200 "$kc"
+            security unlock-keychain -p "$kp" "$kc"
+            printf '%s' "$P12" | base64 -d > "$RUNNER_TEMP/firma.p12"
+            security import "$RUNNER_TEMP/firma.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+            rm "$RUNNER_TEMP/firma.p12"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$kp" "$kc" > /dev/null
+            security list-keychains -d user -s "$kc" login.keychain-db
+            id="$IDENTITA"; opzioni+=(--options runtime --timestamp)
+          fi
+          find "$APP/Contents/Frameworks" -depth \( -name '*.dylib' -o -name '*.framework' \) -print0 |
+            while IFS= read -r -d '' f; do codesign "${opzioni[@]}" -s "$id" "$f"; done
+          codesign "${opzioni[@]}" -s "$id" "$APP/Contents/MacOS/service"
+          codesign "${opzioni[@]}" --entitlements flutter/macos/Runner/Release.entitlements -s "$id" "$APP"
+          echo "attiva=$FIRMA" >> "$GITHUB_OUTPUT"
+
+      - name: Controllo dell'app
+        env:
+          LIPO: ${{ matrix.job.lipo }}
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          p() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
+          test "$(p CFBundleName)" = Remotek
+          test "$(p CFBundleExecutable)" = Remotek
+          test "$(p CFBundleIdentifier)" = it.infinitek.remotek
+          test "$(p CFBundleURLTypes:0:CFBundleURLSchemes:0)" = remotek
+          for f in Remotek service; do lipo "$APP/Contents/MacOS/$f" -verify_arch "$LIPO"; done
+          lipo "$APP/Contents/Frameworks/liblibrustdesk.dylib" -verify_arch "$LIPO"
+
+      # Prova di avvio. I nostri server sono esclusi con /etc/hosts: un runner non
+      # deve registrarsi in produzione.
+      - name: Prova di avvio
+        run: |
+          set -euo pipefail
+          for h in remote stun remotek; do echo "127.0.0.1 $h.infinitek.it" | sudo tee -a /etc/hosts > /dev/null; done
+          sudo dscacheutil -flushcache
+          ditto "$APP" /Applications/Remotek.app
+          open /Applications/Remotek.app
+          sleep 20
+          mkdir -p prova
+          screencapture -x prova/avvio.png || true
+          ps ax -o pid,command | grep '[R]emotek.app' | tee prova/processi.txt
+          ls ~/Library/Preferences/com.carriez.Remotek | tee prova/config.txt
+          cp -R ~/Library/Logs/Remotek prova/log || true
+          pkill -x Remotek || true
+          rm -rf /Applications/Remotek.app
+
+      - name: Carica la prova di avvio
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: prova-avvio-macos-${{ matrix.job.arch }}
+          path: prova
+          retention-days: 7
+
+      - name: DMG
+        env:
+          DMG: Remotek-${{ matrix.job.arch }}.dmg
+        run: |
+          set -euo pipefail
+          mkdir -p dmg SignOutput
+          ditto "$APP" dmg/Remotek.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Remotek -srcfolder dmg -fs HFS+ -format UDZO -ov "SignOutput/$DMG"
+          hdiutil verify "SignOutput/$DMG"
+
+      - name: Firma e notarizzazione del DMG
+        if: ${{ steps.firma.outputs.attiva == 'true' }}
+        env:
+          DMG: SignOutput/Remotek-${{ matrix.job.arch }}.dmg
+          IDENTITA: ${{ vars.MACOS_IDENTITA }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ vars.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ vars.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          codesign --timestamp -s "$IDENTITA" "$DMG"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool submit "$DMG" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 40m
+          rm "$RUNNER_TEMP/notary.p8"
+          xcrun stapler staple "$DMG"
+          spctl -a -t open --context context:primary-signature -v "$DMG"
+
+      - name: SHA256 e riepilogo
+        env:
+          MOTIVO: ${{ inputs.motivo }}
+          FIRMATO: ${{ steps.firma.outputs.attiva == 'true' && 'firmato e notarizzato' || 'non firmato (ad hoc)' }}
+        run: |
+          cd SignOutput
+          shasum -a 256 ./*.dmg | sed 's# \./# #' | tee SHA256SUMS.txt
+          {
+            echo "### $(ls ./*.dmg) (${FIRMATO})"
+            echo ""
+            echo "- motivo: ${MOTIVO}"
+            echo "- ref: ${GITHUB_REF}"
+            echo "- commit: ${GITHUB_SHA}"
+            echo "- sha256: $(cut -d' ' -f1 SHA256SUMS.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attestazione di provenienza
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: SignOutput/*.dmg
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: remotek-macos-${{ matrix.job.arch }}
+          path: SignOutput/
+          if-no-files-found: error
+          retention-days: 14

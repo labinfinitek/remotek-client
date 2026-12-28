@@ -11,6 +11,8 @@ import 'package:provider/provider.dart';
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../consts.dart';
+import '../../desktop/pages/remotek_scelta_cm.dart';
+import '../../desktop/pages/remotek_terminale_cm.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
 import 'home_page.dart';
@@ -620,12 +622,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
             serverModel.inputOk,
             serverModel.toggleInput,
           ),
-          PermissionRow(
-            translate("Transfer file"),
-            serverModel.fileOk,
-            serverModel.toggleFile,
-            enabled: !permissionChangeLocked,
-          ),
+          // Remotek: niente trasferimento file verso il telefono.
           hasAudioPermission
               ? PermissionRow(translate("Audio Capture"), serverModel.audioOk,
                   serverModel.toggleAudio,
@@ -682,11 +679,16 @@ class ConnectionManager extends StatelessWidget {
     return Column(
         children: serverModel.clients
             .map((client) => PaddingCard(
-                title: translate(
-                    client.isFileTransfer ? "Transfer file" : "Share screen"),
-                titleIcon: client.isFileTransfer
-                    ? Icon(Icons.folder_outlined)
-                    : Icon(Icons.mobile_screen_share),
+                title: client.isTerminal
+                    ? remotekEtichetta(client.remotek) ?? translate("Terminal")
+                    : translate(client.isFileTransfer
+                        ? "Transfer file"
+                        : "Share screen"),
+                titleIcon: client.isTerminal
+                    ? Icon(Icons.terminal)
+                    : client.isFileTransfer
+                        ? Icon(Icons.folder_outlined)
+                        : Icon(Icons.mobile_screen_share),
                 child: Column(children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -716,6 +718,14 @@ class ConnectionManager extends StatelessWidget {
                           translate("android_new_connection_tip"),
                           style: Theme.of(context).textTheme.bodyMedium,
                         ).marginOnly(bottom: 5),
+                  // Remotek: lo script prima di accettare (ADR-0035), poi
+                  // quello che succede nel terminale (ADR-0021 regola 6).
+                  if (!client.authorized)
+                    ...remotekScriptMobile(client.remotek),
+                  if (client.isTerminal && client.authorized)
+                    SizedBox(
+                        height: 260,
+                        child: RemotekVistaTerminale(connId: client.id)),
                   client.authorized
                       ? _buildDisconnectButton(client)
                       : _buildNewConnectionHint(serverModel, client),

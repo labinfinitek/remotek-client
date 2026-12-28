@@ -912,9 +912,17 @@ pub async fn start_listen<T: InvokeUiCM>(
                 block_input,
                 privacy_mode,
                 from_switch,
+                remotek,
                 ..
             }) => {
                 current_id = id;
+                // Remotek: come nel CM dei PC, cosa chiede l'agente e lo script.
+                let remotek = remotek.map(|a| {
+                    crate::remotek::scelta_terminale::scheda(
+                        a,
+                        crate::remotek::scelta_terminale::lingua_del_cm(),
+                    )
+                });
                 cm.add_connection(
                     id,
                     is_file_transfer,
@@ -934,12 +942,16 @@ pub async fn start_listen<T: InvokeUiCM>(
                     block_input,
                     privacy_mode,
                     from_switch,
-                    None,
+                    remotek,
                     tx.clone(),
                 );
             }
             Some(Data::ChatMessage { text }) => {
                 cm.new_message(current_id, text);
+            }
+            // Remotek: la vista del terminale (src/remotek/vista_cm.rs).
+            Some(Data::FileTransferLog((azione, testo))) => {
+                cm.ui_handler.file_transfer_log(&azione, &testo);
             }
             Some(Data::FS(fs)) => {
                 // Android doesn't need CM-side file reading (no need_validate_file_read_access)

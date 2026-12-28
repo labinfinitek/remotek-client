@@ -85,6 +85,7 @@ jobs:
             .github/workflows/remotek-controlli.yml
             .github/workflows/remotek-build.yml
             .github/workflows/remotek-build-macos.yml
+            .github/workflows/remotek-build-android.yml
             .github/workflows/remotek-cli.yml
           config: .github/zizmor.yml
           version: 1.30.1

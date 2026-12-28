@@ -968,7 +968,7 @@ class RecentPeerCard extends BasePeerCard {
       BuildContext context) async {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
-      _transferFileAction(context),
+      if (!isAndroid) _transferFileAction(context), // Remotek
       // Remotek: vedi isViewCameraFixedOff() in common.dart.
       if (!isViewCameraFixedOff()) _viewCameraAction(context),
       _terminalAction(context),
@@ -1034,7 +1034,7 @@ class FavoritePeerCard extends BasePeerCard {
       BuildContext context) async {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
-      _transferFileAction(context),
+      if (!isAndroid) _transferFileAction(context), // Remotek
       // Remotek: vedi isViewCameraFixedOff() in common.dart.
       if (!isViewCameraFixedOff()) _viewCameraAction(context),
       _terminalAction(context),
@@ -1095,7 +1095,7 @@ class DiscoveredPeerCard extends BasePeerCard {
       BuildContext context) async {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
-      _transferFileAction(context),
+      if (!isAndroid) _transferFileAction(context), // Remotek
       // Remotek: vedi isViewCameraFixedOff() in common.dart.
       if (!isViewCameraFixedOff()) _viewCameraAction(context),
       _terminalAction(context),
@@ -1155,7 +1155,7 @@ class AddressBookPeerCard extends BasePeerCard {
       BuildContext context) async {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
-      _transferFileAction(context),
+      if (!isAndroid) _transferFileAction(context), // Remotek
       // Remotek: vedi isViewCameraFixedOff() in common.dart.
       if (!isViewCameraFixedOff()) _viewCameraAction(context),
       _terminalAction(context),
@@ -1313,7 +1313,7 @@ class MyGroupPeerCard extends BasePeerCard {
       BuildContext context) async {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
-      _transferFileAction(context),
+      if (!isAndroid) _transferFileAction(context), // Remotek
       // Remotek: vedi isViewCameraFixedOff() in common.dart.
       if (!isViewCameraFixedOff()) _viewCameraAction(context),
       _terminalAction(context),

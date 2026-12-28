@@ -6,11 +6,13 @@ pub mod blocco;
 pub mod destinazioni;
 pub mod dichiarazione;
 pub mod elementi;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub mod exec;
 pub mod firma;
 pub mod lasciapassare;
 pub mod non_presidiato;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub mod pty_android;
 pub mod reinstallazione;
 pub mod richieste;
 pub mod scelta_terminale;

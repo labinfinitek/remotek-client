@@ -126,7 +126,7 @@ fn should_record_linux_headless_os_auth_failure(
         && err_msg == crate::client::LOGIN_MSG_PASSWORD_WRONG
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str) -> bool {
     cfg!(target_os = "windows") && is_terminal && !os_login_username.trim().is_empty()
 }
@@ -282,7 +282,7 @@ impl ConnAuditTwoFactor {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 #[derive(Clone, Debug)]
 enum TerminalUserToken {
     SelfUser,
@@ -290,7 +290,7 @@ enum TerminalUserToken {
     CurrentLogonUser(crate::terminal_service::UserToken),
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 impl TerminalUserToken {
     fn to_terminal_service_token(&self) -> Option<crate::terminal_service::UserToken> {
         match self {
@@ -405,7 +405,7 @@ pub struct Connection {
     // The user token must be set when terminal is enabled.
     // 0 indicates SYSTEM user
     // other values indicate current user
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     terminal_user_token: Option<TerminalUserToken>,
     terminal_generic_service: Option<Box<GenericService>>,
     // Remotek: trascrizione della sessione terminale (src/remotek/trascrizione.rs).
@@ -605,7 +605,7 @@ impl Connection {
             terminal_service_id: "".to_owned(),
             terminal_persistent: false,
             scope_violation_messages: HashSet::new(),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             terminal_user_token: None,
             terminal_generic_service: None,
             trascrizione: None,
@@ -1876,6 +1876,13 @@ impl Connection {
         if !platform_additions.is_empty() {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
+        // Remotek: Android non ha altre chiavi; dichiara solo il terminale.
+        #[cfg(target_os = "android")]
+        {
+            let mut platform_additions = serde_json::Map::new();
+            crate::remotek::dichiarazione::aggiungi(&mut platform_additions);
+            pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or_default();
+        }
 
         if self.port_forward_socket.is_some() {
             let mut msg_out = Message::new();
@@ -1930,7 +1937,7 @@ impl Connection {
 
         // Terminal feature is supported on desktop only
         #[allow(unused_mut)]
-        let mut terminal = cfg!(not(any(target_os = "android", target_os = "ios")));
+        let mut terminal = cfg!(not(target_os = "ios"));
         #[cfg(target_os = "windows")]
         {
             terminal = terminal && portable_pty::win::check_support().is_ok();
@@ -1939,7 +1946,7 @@ impl Connection {
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             terminal,
             ..Default::default()
         })
@@ -2045,7 +2052,7 @@ impl Connection {
             }
         } else if self.terminal {
             self.keyboard = false;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             self.init_terminal_service().await;
         } else if self.view_camera {
             if !wait_session_id_confirm {
@@ -2570,7 +2577,7 @@ impl Connection {
 
     // Remotek: toglie il token del terminale fissato da un login precedente, chiudendo
     // l'handle come fa il Drop.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     fn azzera_token_terminale(&mut self) {
         #[cfg(target_os = "windows")]
         if let Some(TerminalUserToken::CurrentLogonUser(token)) = self.terminal_user_token.take() {
@@ -2779,7 +2786,7 @@ impl Connection {
             self.amministratore_scelto = false;
             // Remotek: anche il token del terminale, cosi' token e audit vengono dallo
             // stesso login (un os_login precedente lo fissa gia' al login, in modo clic).
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             self.azzera_token_terminale();
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
@@ -3198,7 +3205,7 @@ impl Connection {
                             // di un login precedente sulla stessa connessione.
                             self.lasciapassare = None;
                             self.amministratore_scelto = false;
-                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            #[cfg(not(target_os = "ios"))]
                             self.azzera_token_terminale();
                             self.from_switch = true;
                             self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
@@ -4080,9 +4087,9 @@ impl Connection {
                             crate::remotek::lasciapassare::exec(self.lasciapassare.as_ref()),
                         );
                     }
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    #[cfg(not(target_os = "ios"))]
                     allow_err!(self.handle_terminal_action(action).await);
-                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    #[cfg(target_os = "ios")]
                     log::warn!("Terminal action received but not supported on this platform");
                 }
                 _ => {}
@@ -4091,7 +4098,7 @@ impl Connection {
         true
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     fn fill_terminal_user_token(
         &mut self,
         _username: &str,
@@ -4238,7 +4245,7 @@ impl Connection {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     async fn prepare_terminal_login_for_authorization(&mut self) -> Option<bool> {
         if !self.terminal || self.terminal_user_token.is_some() {
             return None;
@@ -4367,13 +4374,14 @@ impl Connection {
                 }
             }
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if is_terminal_os_login {
             self.try_start_cm_ipc();
         }
         None
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     async fn prepare_terminal_login_for_authorization(&mut self) -> Option<bool> {
         None
     }
@@ -6204,14 +6212,14 @@ impl Connection {
         self.send(msg_out).await;
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     #[allow(dead_code)] // Remotek: non si chiama piu', la shell resta non persistente.
     async fn update_terminal_persistence(&mut self, persistent: bool) {
         self.terminal_persistent = persistent;
         terminal_service::set_persistent(&self.terminal_service_id, persistent).ok();
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     async fn init_terminal_service(&mut self) {
         debug_assert!(self.terminal_user_token.is_some());
         let Some(user_token) = self.terminal_user_token.clone() else {
@@ -6235,7 +6243,7 @@ impl Connection {
         self.terminal_generic_service = Some(s);
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     async fn handle_terminal_action(&mut self, action: TerminalAction) -> ResultType<()> {
         debug_assert!(self.terminal_user_token.is_some());
         let Some(user_token) = self.terminal_user_token.clone() else {

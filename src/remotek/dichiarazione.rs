@@ -53,12 +53,17 @@ const CHIAVI_DEL_TERMINALE: [&str; 2] = [CHIAVE_TRASCRIZIONE, CHIAVE_VISTA_CM];
 /// Aggiunge a `platform_additions` (src/server/connection.rs) le chiavi del
 /// terminale, quella dello script nella scelta, quelle del tunnel, quella
 /// dello schermo dell'agente e, solo su Windows, quella dell'elenco degli
-/// elementi, a `true`. Le altre chiavi restano come sono.
+/// elementi, a `true`; su Android solo le prime due. Le altre chiavi restano come sono.
 pub fn aggiungi(m: &mut Map<String, Value>) {
     for chiave in CHIAVI_DEL_TERMINALE {
         m.insert(chiave.to_owned(), Value::Bool(true));
     }
     m.insert(CHIAVE_SCRIPT_NELLA_SCELTA.to_owned(), Value::Bool(true));
+    // Android: il tunnel e' chiuso (`load_custom_client`) e lo schermo
+    // dell'agente non e' stato provato; il terminale si'.
+    if cfg!(target_os = "android") {
+        return;
+    }
     m.insert(CHIAVE_TUNNEL.to_owned(), Value::Bool(true));
     m.insert(CHIAVE_TUNNEL_DESTINAZIONI.to_owned(), Value::Bool(true));
     m.insert(CHIAVE_SCHERMO.to_owned(), Value::Bool(true));

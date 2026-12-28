@@ -2093,6 +2093,18 @@ pub fn load_custom_client() {
         .unwrap()
         .entry(keys::OPTION_LANGUAGE.to_owned())
         .or_insert_with(|| "it".to_owned());
+    // Remotek: verso il telefono passano lo schermo coi comandi e il
+    // terminale, dopo il tocco su Accetta. File e tunnel restano chiusi.
+    #[cfg(target_os = "android")]
+    for chiave in [
+        keys::OPTION_ENABLE_FILE_TRANSFER,
+        keys::OPTION_ENABLE_TUNNEL,
+    ] {
+        config::OVERWRITE_SETTINGS
+            .write()
+            .unwrap()
+            .insert(chiave.to_owned(), "N".to_owned());
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

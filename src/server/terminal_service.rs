@@ -3,6 +3,9 @@ use hbb_common::{
     anyhow::{anyhow, Context, Result},
     compress,
 };
+// Remotek: portable-pty non compila per Android (src/remotek/pty_android.rs).
+#[cfg(target_os = "android")]
+use crate::remotek::pty_android as portable_pty;
 use portable_pty::{Child, CommandBuilder, PtySize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -115,7 +118,11 @@ fn get_default_shell() -> String {
         // Use shared implementation from terminal_helper
         super::terminal_helper::get_default_shell()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    {
+        crate::remotek::pty_android::SHELL.to_owned()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
         // First try the SHELL environment variable
         if let Ok(shell) = std::env::var("SHELL") {
@@ -860,7 +867,7 @@ impl TerminalSession {
         //    The reader will get [13, 10] after dropping the `pty_pair`.
         // 3. macOS
         //    No stuck cases have been found so far, more testing is needed.
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
         {
             self.pty_pair = None;
         }
@@ -1203,6 +1210,15 @@ impl TerminalServiceProxy {
 
         #[cfg(target_os = "windows")]
         configure_utf8_shell_command(&shell, &mut cmd);
+
+        // Remotek: un'app Android parte da `/`, senza HOME ne' TERM.
+        #[cfg(target_os = "android")]
+        {
+            let casa = crate::remotek::pty_android::casa();
+            cmd.env("HOME", &casa);
+            cmd.env("TERM", "xterm-256color");
+            cmd.cwd(casa);
+        }
 
         // macOS-specific terminal configuration
         // 1. Use login shell (-l) to load user's shell profile (~/.zprofile, ~/.bash_profile)

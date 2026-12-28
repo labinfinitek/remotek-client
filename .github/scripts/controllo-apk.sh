@@ -12,6 +12,8 @@ no() { echo "ERRORE  $1"; errori=$((errori + 1)); }
 
 grep -q "^package: name='it.infinitek.remotek'" <<<"$badging" || no "identificativo"
 grep -q "^application-label:'Remotek'" <<<"$badging" || no "nome"
+grep -q "^sdkVersion:'24'" <<<"$badging" || no "minSdkVersion 24, il minimo della protezione di Google Play"
+grep -q "^targetSdkVersion:'36'" <<<"$badging" || no "targetSdkVersion 36, il minimo di Google Play"
 grep -q 'android:scheme.*"remotek"' <<<"$manifest" || no "schema remotek://"
 if grep -qE 'android:scheme.*"rustdesk"' <<<"$manifest"; then no "schema rustdesk://"; fi
 

@@ -217,6 +217,12 @@ jobs:
             --build-number "$numero" --dart-define="REMOTEK_TAG=$REMOTEK_TAG"
           mkdir -p ../uscita
           cp "build/app/outputs/flutter-apk/app-$ABI-release.apk" "../uscita/Remotek-$ABI-da-firmare.apk"
+          # Google Play vuole un App Bundle: solo arm64, l'x86_64 e' della prova.
+          if [ "$ABI" = arm64-v8a ]; then
+            flutter build appbundle --release --target-platform "$PIATTAFORMA" \
+              --build-number "$numero" --dart-define="REMOTEK_TAG=$REMOTEK_TAG"
+            cp build/app/outputs/bundle/release/app-release.aab ../uscita/Remotek-da-firmare.aab
+          fi
 
       # Nostro: nome, identificativo e permessi come li vede Android, dopo la
       # fusione col manifest dei plugin.
@@ -228,20 +234,20 @@ jobs:
           MOTIVO: ${{ inputs.motivo }}
         run: |
           cd uscita
-          sha256sum ./*.apk | sed 's# \./# #' | tee SHA256SUMS.txt
+          sha256sum ./Remotek-* | sed 's# \./# #' | tee SHA256SUMS.txt
           {
             echo "### Remotek $ABI, da firmare"
             echo ""
             echo "- motivo: ${MOTIVO}"
             echo "- ref: ${GITHUB_REF}"
             echo "- commit: ${GITHUB_SHA}"
-            echo "- sha256: $(cut -d' ' -f1 SHA256SUMS.txt)"
+            sed 's/^/- sha256: /' SHA256SUMS.txt
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Attestazione di provenienza
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: uscita/*.apk
+          subject-path: uscita/Remotek-*
 
       - name: Upload APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -254,12 +260,16 @@ jobs:
   # L'emulatore resta in modalita' aereo: un runner non deve toccare la
   # produzione.
   prova:
-    name: Prova di avvio
+    name: Prova di avvio, Android API ${{ matrix.api }}
     needs: [android]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 36]
     steps:
       - name: Checkout source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,7 +291,7 @@ jobs:
       - name: Prova sull'emulatore
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           script: bash .github/scripts/prova-android.sh uscita/Remotek-x86_64-da-firmare.apk
@@ -290,6 +300,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: prova-avvio-android
+          name: prova-avvio-android-${{ matrix.api }}
           path: prova
           retention-days: 7

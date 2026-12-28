@@ -2093,13 +2093,19 @@ pub fn load_custom_client() {
         .unwrap()
         .entry(keys::OPTION_LANGUAGE.to_owned())
         .or_insert_with(|| "it".to_owned());
-    // Remotek: il telefono comanda e non si fa comandare (il manifest Android
-    // non dichiara i servizi che servirebbero). Prima di custom.txt.
+    // Remotek: verso il telefono passa solo lo schermo coi comandi, dopo il
+    // tocco su Accetta. File, terminale e tunnel restano chiusi.
     #[cfg(target_os = "android")]
-    config::HARD_SETTINGS
-        .write()
-        .unwrap()
-        .insert("conn-type".to_owned(), "outgoing".to_owned());
+    for chiave in [
+        keys::OPTION_ENABLE_FILE_TRANSFER,
+        keys::OPTION_ENABLE_TERMINAL,
+        keys::OPTION_ENABLE_TUNNEL,
+    ] {
+        config::OVERWRITE_SETTINGS
+            .write()
+            .unwrap()
+            .insert(chiave.to_owned(), "N".to_owned());
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

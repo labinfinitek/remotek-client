@@ -31,14 +31,17 @@ class SettingsPage extends StatefulWidget implements PageShape {
 
   @override
   // Remotek: il QR porta solo la configurazione del server, da noi bloccata.
-  final appBarActions =
-      bind.isDisableSettings() || bind.isOutgoingOnly() ? [] : [ScanButton()];
+  final appBarActions = [];
 
   @override
   State<SettingsPage> createState() => _SettingsState();
 }
 
 const url = 'https://remotek.infinitek.it/';
+
+// Remotek: voci che su Android chiedono permessi non dichiarati nel manifest
+// (avvio al boot, finestra sopra le altre, file) o che il binario tiene fisse.
+const _androidRidotto = true;
 
 enum KeepScreenOn {
   never,
@@ -731,7 +734,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 onPressed: (context) {
                   changeSocks5Proxy();
                 }),
-          if (isAndroid && !bind.isOutgoingOnly())
+          if (isAndroid && !_androidRidotto)
             SettingsTile(
                 title: Text(translate('Deploy')),
                 leading: Icon(Icons.cloud_upload),
@@ -878,7 +881,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     },
             ),
           ]),
-        if (isAndroid && !outgoingOnly)
+        // Remotek: su Android manca il permesso per salvare i video.
+        if (isAndroid && !_androidRidotto)
           SettingsSection(
             title: Text(translate("Recording")),
             tiles: [
@@ -933,6 +937,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
+            !_androidRidotto &&
             !hideSecuritySettings)
           SettingsSection(title: Text('2FA'), tiles: tfaTiles),
         if (isAndroid &&
@@ -947,6 +952,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
+            !_androidRidotto &&
             !hideSecuritySettings)
           SettingsSection(
             title: Text(translate("Enhancements")),

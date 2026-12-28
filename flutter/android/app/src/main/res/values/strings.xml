@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Remotek</string>
-    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when RustDesk screen sharing is established</string>
+    <string name="accessibility_service_description">Mentre condividi lo schermo con Remotek, permette alla persona che hai accettato di toccare lo schermo e scrivere al posto tuo</string>
     <string name="remotek_sblocco_titolo">Sblocca Remotek</string>
     <string name="remotek_sblocco_testo">Conferma con impronta, PIN o sequenza del telefono</string>
     <string name="remotek_sblocco_assente">Per usare Remotek imposta prima un blocco schermo sul telefono</string>

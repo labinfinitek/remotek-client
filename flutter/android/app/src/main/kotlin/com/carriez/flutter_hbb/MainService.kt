@@ -46,7 +46,7 @@ import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
 
-const val DEFAULT_NOTIFY_TITLE = "RustDesk"
+const val DEFAULT_NOTIFY_TITLE = "Remotek"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_ID_OFFSET = 100
@@ -220,6 +220,34 @@ class MainService : Service() {
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
 
+    // Remotek: Android ferma la cattura quando vuole (blocco dello schermo,
+    // tocco sull'icona nella barra): la condivisione si chiude davvero.
+    private val proiezioneFermata = object : MediaProjection.Callback() {
+        override fun onStop() {
+            Log.d(logTag, "MediaProjection fermata da Android")
+            destroy()
+            MainActivity.flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
+        }
+    }
+
+    private fun chiudiProiezione() {
+        virtualDisplay?.release()
+        virtualDisplay = null
+        mediaProjection?.let {
+            it.unregisterCallback(proiezioneFermata)
+            it.stop()
+        }
+        mediaProjection = null
+    }
+
+    // Remotek: schermo acceso durante la sessione, altrimenti il telefono si
+    // blocca e Android ferma la cattura.
+    @Suppress("DEPRECATION")
+    private val schermoAcceso: PowerManager.WakeLock by lazy {
+        powerManager.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "remotek:sessione")
+            .apply { setReferenceCounted(false) }
+    }
+
     // audio
     private val audioRecordHandle = AudioRecordHandle(this, { isStart }, { isAudioStart })
 
@@ -244,8 +272,8 @@ class MainService : Service() {
         val prefs = applicationContext.getSharedPreferences(KEY_SHARED_PREFERENCES, FlutterActivity.MODE_PRIVATE)
         val configPath = prefs.getString(KEY_APP_DIR_CONFIG_PATH, "") ?: ""
         FFI.startServer(configPath, "")
-
-        createForegroundNotification()
+        // Remotek: da Android 14 il servizio va in primo piano solo dopo il
+        // consenso alla cattura, quindi in onStartCommand e non qui.
     }
 
     override fun onDestroy() {
@@ -337,8 +365,11 @@ class MainService : Service() {
                 getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
             intent.getParcelableExtra<Intent>(EXT_MEDIA_PROJECTION_RES_INTENT)?.let {
+                chiudiProiezione()
                 mediaProjection =
                     mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, it)
+                // Obbligatorio da Android 14 prima di createVirtualDisplay.
+                mediaProjection?.registerCallback(proiezioneFermata, Handler(Looper.getMainLooper()))
                 checkMediaPermission()
                 _isReady = true
             } ?: let {
@@ -432,6 +463,7 @@ class MainService : Service() {
         }
         checkMediaPermission()
         _isStart = true
+        schermoAcceso.acquire()
         FFI.setFrameRawEnable("video",true)
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         return true
@@ -442,6 +474,7 @@ class MainService : Service() {
         Log.d(logTag, "Stop Capture")
         FFI.setFrameRawEnable("video",false)
         _isStart = false
+        schermoAcceso.release()
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         // release video
         if (reuseVirtualDisplay) {
@@ -481,12 +514,7 @@ class MainService : Service() {
 
         stopCapture()
 
-        if (reuseVirtualDisplay) {
-            virtualDisplay?.release()
-            virtualDisplay = null
-        }
-
-        mediaProjection = null
+        chiudiProiezione()
         checkMediaPermission()
         stopForeground(true)
         stopService(Intent(this, FloatingWindowService::class.java))
@@ -598,13 +626,13 @@ class MainService : Service() {
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "RustDesk"
-            val channelName = "RustDesk Service"
+            val channelId = "Remotek"
+            val channelName = "Remotek"
             val channel = NotificationChannel(
                 channelId,
                 channelName, NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "RustDesk Service Channel"
+                description = "Condivisione dello schermo"
             }
             channel.lightColor = Color.BLUE
             channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE

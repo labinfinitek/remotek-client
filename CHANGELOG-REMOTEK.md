@@ -11,6 +11,9 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+### Aggiunto
+- Build del client per macOS (Apple Silicon da macOS 12.3, Intel da 10.14) come `Remotek.app` in un DMG. Non ancora distribuito: mancano firma Developer ID, notarizzazione e collaudo su un Mac vero.
+
 ### Corretto
 - Un PC Windows che si spegne non firma piu' le richieste all'API con una chiave che non e' la sua. Il client rilegge la chiave dal file di configurazione alla prima firma, 3 secondi dopo l'avvio; se in quel momento il file non si legge piu' (Remotek riavviato mentre Windows si spegne) ne generava una nuova: l'API rifiutava la richiesta e la sorveglianza segnalava un PC reinstallato (visto il 27 e 28/12/2026). Ora usa la chiave che lo stesso processo ha letto all'avvio (hbb_common `4d16482`).
 

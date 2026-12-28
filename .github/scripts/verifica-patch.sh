@@ -3130,5 +3130,20 @@ else
   done <<<"$esito_elementi"
 fi
 
+# --- 42. Metadati macOS -------------------------------------------------------
+# PRODUCT_NAME da' il nome a Remotek.app, che src/platform/macos.rs cerca in
+# /Applications/<APP_NAME>.app, e al modulo Swift: il customModule di
+# MainMenu.xib deve seguirlo, senno' l'app non trova AppDelegate e non parte.
+MAC=flutter/macos/Runner
+contiene "$MAC/Configs/AppInfo.xcconfig" '^PRODUCT_NAME = Remotek$' 'macOS: PRODUCT_NAME'
+contiene "$MAC/Configs/AppInfo.xcconfig" '^PRODUCT_COPYRIGHT = .*Infinitek S\.r\.l\..*RustDesk.*AGPL' \
+  'macOS: copyright con attribuzione a RustDesk e licenza'
+contiene "$MAC/Info.plist" '<string>remotek</string>' 'macOS: schema URL remotek://'
+non_contiene "$MAC/Info.plist" 'rustdesk' 'macOS: nessun nome RustDesk in Info.plist'
+non_contiene "$MAC/Base.lproj/MainMenu.xib" 'customModule="RustDesk"' 'macOS: il menu usa il modulo Remotek'
+non_contiene flutter/macos/Runner.xcodeproj/project.pbxproj 'PRODUCT_BUNDLE_IDENTIFIER = com\.carriez' \
+  'macOS: identificativo it.infinitek.remotek in ogni configurazione'
+contiene build.py 'Release/Remotek\.app/Contents/MacOS/' 'build.py: service copiato in Remotek.app'
+
 printf '\nverifica-patch: %s errori, %s avvisi\n' "$errori" "$avvisi"
 [ "$errori" -eq 0 ]

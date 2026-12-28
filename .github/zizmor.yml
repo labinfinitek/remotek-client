@@ -16,6 +16,9 @@ rules:
       # :162 (MR del build Linux di remotek-cli).
       - remotek-cli.yml:80
       - remotek-cli.yml:84
+      # Gli stessi due pin nel build macOS, dal job build-for-macOS di upstream.
+      - remotek-build-macos.yml:104
+      - remotek-build-macos.yml:111
   self-repository:
     ignore:
       # `uses: ./.github/workflows/...` per bridge.yml e TopMostWindow: la
@@ -24,3 +27,4 @@ rules:
       # prossimo build utile: non si lancia un build da 50 minuti per questo.
       - remotek-build.yml:58
       - remotek-build.yml:63
+      - remotek-build-macos.yml:43

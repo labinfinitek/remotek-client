@@ -461,6 +461,9 @@ class FfiModel with ChangeNotifier {
           gFFI.cmFileModel.onFileTransferLog(evt);
           // Remotek: output dei terminali per la vista del CM.
           RemotekTerminaleCm.istanza.onEvento(evt);
+        } else if (isAndroid) {
+          // Remotek: la stessa vista, sul telefono comandato.
+          RemotekTerminaleCm.istanza.onEvento(evt);
         }
       } else if (name == 'sync_peer_option') {
         _handleSyncPeerOption(evt, peerId);

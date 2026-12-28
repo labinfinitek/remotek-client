@@ -1,6 +1,6 @@
 // Remotek (ADR-0021, regola 6): nel connection manager il cliente vede in
 // diretta, in sola lettura, l'output delle sessioni terminale aperte sul suo
-// PC, dalla prima riga. I dati arrivano dal servizio con l'evento
+// PC o telefono Android, dalla prima riga. I dati arrivano dal servizio con l'evento
 // `cm_file_transfer_log` e l'azione `remotek-terminale`
 // (src/remotek/vista_cm.rs): un JSON con conn_id, terminal_id, dir e data in
 // base64. Nessun input parte da qui; per chiudere c'e' il pulsante
@@ -96,7 +96,9 @@ class RemotekTerminaleCm {
 
   // Il cliente vede la sessione senza dover cliccare: si apre il pannello a
   // lato, se e' chiuso e la scheda scelta e' quella della connessione.
+  // Sul telefono la vista e' gia' nella scheda (mobile/pages/server_page.dart).
   void _apriPannello(int connId) {
+    if (!isDesktop) return;
     final scelta = gFFI.serverModel.tabController.state.value.selectedTabInfo;
     if (!gFFI.chatModel.isShowCMSidePage && scelta.key == connId.toString()) {
       gFFI.chatModel.toggleCMFilePage();

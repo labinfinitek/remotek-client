@@ -416,12 +416,8 @@ class ServerModel with ChangeNotifier {
       }
     } else {
       await checkRequestNotificationPermission();
-      if (bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) != 'Y') {
-        await checkFloatingWindowPermission();
-      }
-      if (!await AndroidPermissionManager.check(kManageExternalStorage)) {
-        await AndroidPermissionManager.request(kManageExternalStorage);
-      }
+      // Remotek: finestra sopra le altre e accesso ai file non si chiedono, il
+      // manifest non li dichiara.
       final res = await parent.target?.dialogManager
           .show<bool>((setState, close, context) {
         submit() => close(true);
@@ -617,7 +613,7 @@ class ServerModel with ChangeNotifier {
           : client.isViewCamera
               ? "View camera"
               : client.isTerminal
-                  ? "Terminal"
+                  ? (remotekEtichetta(client.remotek) ?? "Terminal")
                   : "Share screen",
       'Do you accept?',
       'android_new_connection_tip',
@@ -672,6 +668,8 @@ class ServerModel with ChangeNotifier {
               translate(content),
               style: Theme.of(globalKey.currentContext!).textTheme.bodyMedium,
             ),
+            // Remotek (ADR-0035): lo script si legge prima di accettare.
+            ...remotekScriptMobile(client.remotek),
           ],
         ),
         actions: [

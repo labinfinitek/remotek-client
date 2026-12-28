@@ -16,6 +16,9 @@ rules:
       # :162 (MR del build Linux di remotek-cli).
       - remotek-cli.yml:80
       - remotek-cli.yml:84
+      # Gli stessi due pin nel build Android, dal job Android di upstream.
+      - remotek-build-android.yml:177
+      - remotek-build-android.yml:183
   self-repository:
     ignore:
       # `uses: ./.github/workflows/...` per bridge.yml e TopMostWindow: la
@@ -24,3 +27,4 @@ rules:
       # prossimo build utile: non si lancia un build da 50 minuti per questo.
       - remotek-build.yml:58
       - remotek-build.yml:63
+      - remotek-build-android.yml:44

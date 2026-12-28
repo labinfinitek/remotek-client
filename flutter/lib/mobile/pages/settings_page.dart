@@ -30,13 +30,18 @@ class SettingsPage extends StatefulWidget implements PageShape {
   final icon = Icon(Icons.settings);
 
   @override
-  final appBarActions = bind.isDisableSettings() ? [] : [ScanButton()];
+  // Remotek: il QR porta solo la configurazione del server, da noi bloccata.
+  final appBarActions = [];
 
   @override
   State<SettingsPage> createState() => _SettingsState();
 }
 
-const url = 'https://rustdesk.com/';
+const url = 'https://remotek.infinitek.it/';
+
+// Remotek: voci che su Android chiedono permessi non dichiarati nel manifest
+// (avvio al boot, finestra sopra le altre, file) o che il binario tiene fisse.
+const _androidRidotto = true;
 
 enum KeepScreenOn {
   never,
@@ -729,7 +734,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 onPressed: (context) {
                   changeSocks5Proxy();
                 }),
-          if (isAndroid && !bind.isOutgoingOnly())
+          if (isAndroid && !_androidRidotto)
             SettingsTile(
                 title: Text(translate('Deploy')),
                 leading: Icon(Icons.cloud_upload),
@@ -876,7 +881,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     },
             ),
           ]),
-        if (isAndroid)
+        // Remotek: su Android manca il permesso per salvare i video.
+        if (isAndroid && !_androidRidotto)
           SettingsSection(
             title: Text(translate("Recording")),
             tiles: [
@@ -931,6 +937,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
+            !_androidRidotto &&
             !hideSecuritySettings)
           SettingsSection(title: Text('2FA'), tiles: tfaTiles),
         if (isAndroid &&
@@ -945,6 +952,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
+            !_androidRidotto &&
             !hideSecuritySettings)
           SettingsSection(
             title: Text(translate("Enhancements")),
@@ -960,7 +968,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 title: Text(translate("Version: ") + version),
                 value: Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('rustdesk.com',
+                  child: Text('remotek.infinitek.it',
                       style: TextStyle(
                         decoration: TextDecoration.underline,
                       )),
@@ -987,6 +995,18 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               onPressed: (context) =>
                   launchUrlString('https://remotek.infinitek.it/privacy.html'),
               leading: Icon(Icons.privacy_tip),
+            ),
+            // Remotek: attribuzione AGPL-3.0, come nel dialogo Informazioni
+            // del desktop. Testo letterale: translate() cambia "RustDesk".
+            SettingsTile(
+              title: Text('Basato su RustDesk, AGPL-3.0 - sorgenti'),
+              onPressed: (context) {
+                const tag = String.fromEnvironment('REMOTEK_TAG');
+                launchUrlString(tag.isEmpty
+                    ? 'https://github.com/labinfinitek/remotek-client'
+                    : 'https://github.com/labinfinitek/remotek-client/tree/$tag');
+              },
+              leading: Icon(Icons.code),
             )
           ],
         ),
@@ -1098,12 +1118,12 @@ void showAbout(OverlayDialogManager dialogManager) {
         Text('Version: $version'),
         InkWell(
             onTap: () async {
-              const url = 'https://rustdesk.com/';
+              const url = 'https://remotek.infinitek.it/';
               await launchUrl(Uri.parse(url));
             },
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text('rustdesk.com',
+              child: Text('remotek.infinitek.it',
                   style: TextStyle(
                     decoration: TextDecoration.underline,
                   )),

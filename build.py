@@ -402,6 +402,16 @@ def build_deb_from_folder(version, binary_folder):
     os.chdir("..")
 
 
+def remotek_define():
+    # Remotek: il tag del build (remotek-build*.yml, solo se il ref e' un tag)
+    # per il link ai sorgenti del dialogo Informazioni.
+    remotek_tag = os.environ.get('REMOTEK_TAG', '')
+    if not all(c.isascii() and (c.isalnum() or c in '._-') for c in remotek_tag):
+        print(f'REMOTEK_TAG non valido: {remotek_tag!r}')
+        exit(-1)
+    return f' --dart-define=REMOTEK_TAG={remotek_tag}' if remotek_tag else ''
+
+
 def build_flutter_dmg(version, features):
     if not skip_cargo:
         # set minimum osx build target, now is 10.14, which is the same as the flutter xcode project
@@ -416,8 +426,8 @@ def build_flutter_dmg(version, features):
     # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
     system2(
-        f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release')
-    system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/')
+        f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release' + remotek_define())
+    system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/Remotek.app/Contents/MacOS/')
     '''
     system2(
         "create-dmg --volname \"RustDesk Installer\" --window-pos 200 120 --window-size 800 400 --icon-size 100 --app-drop-link 600 185 --icon RustDesk.app 200 190 --hide-extension RustDesk.app rustdesk.dmg ./build/macos/Build/Products/Release/RustDesk.app")
@@ -443,15 +453,8 @@ def build_flutter_windows(version, features, skip_portable_pack):
         if not os.path.exists("target/release/librustdesk.dll"):
             print("cargo build failed, please check rust source code.")
             exit(-1)
-    # Remotek: il tag del build (remotek-build.yml, solo se il ref e' un tag)
-    # per il link ai sorgenti del dialogo Informazioni.
-    remotek_tag = os.environ.get('REMOTEK_TAG', '')
-    if not all(c.isascii() and (c.isalnum() or c in '._-') for c in remotek_tag):
-        print(f'REMOTEK_TAG non valido: {remotek_tag!r}')
-        exit(-1)
-    remotek_define = f' --dart-define=REMOTEK_TAG={remotek_tag}' if remotek_tag else ''
     os.chdir('flutter')
-    system2('flutter build windows --release' + remotek_define)
+    system2('flutter build windows --release' + remotek_define())
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)

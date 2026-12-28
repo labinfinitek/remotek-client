@@ -11,6 +11,9 @@ rilasciate non si riscrivono.
 
 ## [Non rilasciato]
 
+### Corretto
+- Un PC Windows che si spegne non firma piu' le richieste all'API con una chiave che non e' la sua. Il client rilegge la chiave dal file di configurazione alla prima firma, 3 secondi dopo l'avvio; se in quel momento il file non si legge piu' (Remotek riavviato mentre Windows si spegne) ne generava una nuova: l'API rifiutava la richiesta e la sorveglianza segnalava un PC reinstallato (visto il 27 e 28/12/2026). Ora usa la chiave che lo stesso processo ha letto all'avvio (hbb_common `4d16482`).
+
 ## [remotek-1.4.9-15] - 2026-12-22
 Base upstream: RustDesk 1.4.9, con le stesse due correzioni di RustDesk 1.5.0
 del -4. Exe e `remotek-cli.exe` firmati da INFINITEK S.R.L. come il -14.
